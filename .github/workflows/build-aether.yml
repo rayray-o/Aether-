@@ -52,16 +52,29 @@ jobs:
           test -s "$RUNNER_TEMP/orbis/bin/linux/create-fself"
           test -s "$RUNNER_TEMP/orbis/bin/linux/create-gp4"
 
-          # Actual output locations from OpenOrbis src/modules/build-and-copy.sh
-          test -s "$RUNNER_TEMP/orbis/src/libc.prx"
-          test -s "$RUNNER_TEMP/orbis/src/libSceFios2.prx"
-          test -s "$RUNNER_TEMP/orbis/src/right.sprx"
+          # OpenOrbis v0.5+ runtime module location.
+          test -s "$RUNNER_TEMP/orbis/bin/data/modules/libc.prx"
+          test -s "$RUNNER_TEMP/orbis/bin/data/modules/libSceFios2.prx"
 
-          echo "Verified OpenOrbis support files:"
+          # Locate the sample right resource without assuming its directory.
+          RIGHT_RESOURCE="$(find "$RUNNER_TEMP/orbis" \
+            -type f \( -name 'right.sprx' -o -name 'right.prx' \) \
+            -print -quit)"
+
+          if [ -z "$RIGHT_RESOURCE" ]; then
+            echo "ERROR: right.sprx/right.prx not found in toolchain archive."
+            find "$RUNNER_TEMP/orbis" -type f \
+              \( -iname '*right*' -o -iname '*.sprx' \) | head -100
+            exit 1
+          fi
+
+          echo "RIGHT_RESOURCE=$RIGHT_RESOURCE" >> "$GITHUB_ENV"
+
+          echo "Verified runtime files:"
           ls -lh \
-            "$RUNNER_TEMP/orbis/src/libc.prx" \
-            "$RUNNER_TEMP/orbis/src/libSceFios2.prx" \
-            "$RUNNER_TEMP/orbis/src/right.sprx"
+            "$RUNNER_TEMP/orbis/bin/data/modules/libc.prx" \
+            "$RUNNER_TEMP/orbis/bin/data/modules/libSceFios2.prx" \
+            "$RIGHT_RESOURCE"
 
       - name: Download GoldHEN Plugin SDK
         uses: actions/checkout@v4
@@ -144,14 +157,13 @@ jobs:
           cp build/Aether.prx package/Aether.prx
           cp icon0.png package/sce_sys/icon0.png
 
-          # Correct OpenOrbis generated module locations.
-          cp "$OO_PS4_TOOLCHAIN/src/libc.prx" \
+          cp "$OO_PS4_TOOLCHAIN/bin/data/modules/libc.prx" \
             package/sce_module/libc.prx
 
-          cp "$OO_PS4_TOOLCHAIN/src/libSceFios2.prx" \
+          cp "$OO_PS4_TOOLCHAIN/bin/data/modules/libSceFios2.prx" \
             package/sce_module/libSceFios2.prx
 
-          cp "$OO_PS4_TOOLCHAIN/src/right.sprx" \
+          cp "$RIGHT_RESOURCE" \
             package/sce_sys/about/right.sprx
 
           echo "Complete package contents:"
