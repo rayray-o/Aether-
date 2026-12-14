@@ -21,7 +21,8 @@ set(GH "${GOLDHEN_SDK_DIR}")
 foreach(required
     "${OO}/link.x"
     "${OO}/lib/crt1.o"
-    "${OO}/include"
+    "${OO}/include/SDL2/SDL.h"
+    "${OO}/lib/libSDL2.a"
     "${GH}/include/GoldHEN.h"
     "${GH}/source/GoldHEN.c"
     "${GH}/source/Syscall.c"
@@ -41,6 +42,7 @@ set(ORBIS_FLAGS
 
 set(ORBIS_INCLUDE
     "${OO}/include"
+    "${OO}/include/SDL2"
     "${OO}/include/c++/v1"
     "${GH}/include"
 )
@@ -53,9 +55,7 @@ set(ORBIS_LINK
     "-Wl,--eh-frame-hdr"
 )
 
-# ------------------------------------------------------------
 # AETHER APPLICATION
-# ------------------------------------------------------------
 
 add_executable(aether_app
     app/main.cpp
@@ -91,7 +91,6 @@ target_link_libraries(aether_app PRIVATE
     SDL2_image
 )
 
-# IMPORTANT: unique ELF name prevents Ninja duplicate outputs.
 set_target_properties(aether_app PROPERTIES
     OUTPUT_NAME AetherApp
     SUFFIX ".elf"
@@ -107,9 +106,7 @@ add_custom_command(TARGET aether_app POST_BUILD
     VERBATIM
 )
 
-# ------------------------------------------------------------
-# AETHER GOL​​DHEN PLUGIN
-# ------------------------------------------------------------
+# AETHER GOLDHEN PLUGIN
 
 add_executable(aether_plugin
     plugin/main.cpp
@@ -120,6 +117,14 @@ add_executable(aether_plugin
     "${GH}/source/HDE64.c"
     "${GH}/source/Patcher.c"
     "${GH}/source/Utilities.c"
+)
+
+# GoldHEN's PRX CRT is compiled for the host target,
+# following the SDK's own Makefile convention.
+set_source_files_properties(
+    "${GH}/crt/crtprx.c"
+    PROPERTIES COMPILE_OPTIONS
+    "--target=x86_64-pc-linux-gnu;-fPIC;-fno-builtin;-nostdlib"
 )
 
 target_include_directories(aether_plugin PRIVATE
@@ -137,6 +142,7 @@ target_compile_options(aether_plugin PRIVATE
 
 target_link_options(aether_plugin PRIVATE
     ${ORBIS_LINK}
+    -nostartfiles
     -Wl,-e,_init
 )
 
@@ -146,7 +152,6 @@ target_link_libraries(aether_plugin PRIVATE
     SceSysmodule
 )
 
-# IMPORTANT: separate name from the app ELF.
 set_target_properties(aether_plugin PROPERTIES
     OUTPUT_NAME AetherPlugin
     SUFFIX ".elf"
@@ -162,9 +167,7 @@ add_custom_command(TARGET aether_plugin POST_BUILD
     VERBATIM
 )
 
-# ------------------------------------------------------------
 # BUILD VALIDATION
-# ------------------------------------------------------------
 
 add_custom_target(aether_validate ALL
     COMMAND "${CMAKE_COMMAND}" -E echo "Checking Aether outputs..."
