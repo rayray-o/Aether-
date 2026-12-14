@@ -19,7 +19,6 @@ set(OO "${OO_PS4_TOOLCHAIN}")
 set(GH "${GOLDHEN_SDK_DIR}")
 
 find_program(LLD_EXECUTABLE NAMES ld.lld REQUIRED)
-
 set(CREATE_FSELF "${OO}/bin/linux/create-fself")
 
 foreach(required
@@ -70,12 +69,16 @@ target_compile_options(aether_app_objects PRIVATE
     ${ORBIS_FLAGS}
 )
 
-set(APP_ELF "${CMAKE_BINARY_DIR}/AetherApp.elf")
+# Relative ELF input path is embedded as DT_SCE_FILENAME.
+set(APP_RELATIVE_DIR "aether_app/x64/Debug")
+set(APP_ELF "${CMAKE_BINARY_DIR}/${APP_RELATIVE_DIR}/AetherApp.elf")
 set(APP_OELF "${CMAKE_BINARY_DIR}/AetherApp.oelf")
 set(APP_EBOOT "${CMAKE_BINARY_DIR}/eboot.bin")
 
 add_custom_command(
     OUTPUT "${APP_ELF}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+        "${CMAKE_BINARY_DIR}/${APP_RELATIVE_DIR}"
     COMMAND "${LLD_EXECUTABLE}"
         -m elf_x86_64
         -pie
@@ -99,18 +102,20 @@ add_custom_command(
         $<TARGET_OBJECTS:aether_app_objects>
     DEPENDS aether_app_objects
     COMMAND_EXPAND_LISTS
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     VERBATIM
 )
 
 add_custom_command(
     OUTPUT "${APP_EBOOT}" "${APP_OELF}"
     COMMAND "${CREATE_FSELF}"
-        "-in=${APP_ELF}"
+        "-in=${APP_RELATIVE_DIR}/AetherApp.elf"
         "--out=${APP_OELF}"
         "--eboot=${APP_EBOOT}"
         --paid 0x3800000000000011
     DEPENDS "${APP_ELF}"
     COMMENT "Generating Aether application SELF"
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     VERBATIM
 )
 
@@ -150,12 +155,15 @@ target_compile_options(aether_plugin_objects PRIVATE
     ${ORBIS_FLAGS}
 )
 
-set(PLUGIN_ELF "${CMAKE_BINARY_DIR}/AetherPlugin.elf")
+set(PLUGIN_RELATIVE_DIR "aether_plugin/x64/Debug")
+set(PLUGIN_ELF "${CMAKE_BINARY_DIR}/${PLUGIN_RELATIVE_DIR}/AetherPlugin.elf")
 set(PLUGIN_OELF "${CMAKE_BINARY_DIR}/AetherPlugin.oelf")
 set(PLUGIN_PRX "${CMAKE_BINARY_DIR}/Aether.prx")
 
 add_custom_command(
     OUTPUT "${PLUGIN_ELF}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+        "${CMAKE_BINARY_DIR}/${PLUGIN_RELATIVE_DIR}"
     COMMAND "${LLD_EXECUTABLE}"
         -m elf_x86_64
         --script "${OO}/link.x"
@@ -169,18 +177,20 @@ add_custom_command(
         -lSceSysmodule
     DEPENDS aether_plugin_objects
     COMMAND_EXPAND_LISTS
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     VERBATIM
 )
 
 add_custom_command(
     OUTPUT "${PLUGIN_PRX}" "${PLUGIN_OELF}"
     COMMAND "${CREATE_FSELF}"
-        "-in=${PLUGIN_ELF}"
+        "-in=${PLUGIN_RELATIVE_DIR}/AetherPlugin.elf"
         "--out=${PLUGIN_OELF}"
         "--lib=${PLUGIN_PRX}"
         --paid 0x3800000000000011
     DEPENDS "${PLUGIN_ELF}"
     COMMENT "Generating Aether GoldHEN PRX"
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     VERBATIM
 )
 
@@ -188,7 +198,7 @@ add_custom_target(aether_plugin ALL
     DEPENDS "${PLUGIN_PRX}" "${PLUGIN_OELF}"
 )
 
-# VALIDATE ALL FOUR OUTPUTS
+# VALIDATE ALL OUTPUTS
 
 add_custom_target(aether_validate ALL
     COMMAND bash -c
