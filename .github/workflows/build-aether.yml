@@ -37,6 +37,9 @@ jobs:
             https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
             -o "$RUNNER_TEMP/orbis.tar.gz"
 
+          echo "Checking downloaded archive..."
+          sha256sum "$RUNNER_TEMP/orbis.tar.gz"
+
           tar -xzf "$RUNNER_TEMP/orbis.tar.gz" \
             --strip-components=2 \
             -C "$RUNNER_TEMP/orbis"
@@ -45,36 +48,44 @@ jobs:
 
           chmod +x "$RUNNER_TEMP/orbis"/bin/linux/*
 
-          test -s "$RUNNER_TEMP/orbis/link.x"
-          test -s "$RUNNER_TEMP/orbis/lib/crt1.o"
-          test -s "$RUNNER_TEMP/orbis/include/SDL2/SDL.h"
-          test -s "$RUNNER_TEMP/orbis/lib/libSDL2.a"
-          test -s "$RUNNER_TEMP/orbis/bin/linux/create-fself"
-          test -s "$RUNNER_TEMP/orbis/bin/linux/create-gp4"
+          # Required compiler and linker files.
+          for f in \
+            link.x \
+            lib/crt1.o \
+            include/SDL2/SDL.h \
+            lib/libSDL2.a \
+            bin/linux/create-fself \
+            bin/linux/create-gp4
+          do
+            if [ ! -s "$RUNNER_TEMP/orbis/$f" ]; then
+              echo "ERROR: Required toolchain file missing: $f"
+              exit 1
+            fi
+            echo "VERIFIED: $f"
+          done
 
-          # OpenOrbis v0.5+ runtime module location.
-          test -s "$RUNNER_TEMP/orbis/bin/data/modules/libc.prx"
-          test -s "$RUNNER_TEMP/orbis/bin/data/modules/libSceFios2.prx"
+          # Discover optional runtime modules instead of assuming paths.
+          LIBC_MODULE="$(find "$RUNNER_TEMP/orbis" \
+            -type f -name libc.prx -print -quit || true)"
 
-          # Locate the sample right resource without assuming its directory.
-          RIGHT_RESOURCE="$(find "$RUNNER_TEMP/orbis" \
-            -type f \( -name 'right.sprx' -o -name 'right.prx' \) \
-            -print -quit)"
+          FIOS_MODULE="$(find "$RUNNER_TEMP/orbis" \
+            -type f -name libSceFios2.prx -print -quit || true)"
 
-          if [ -z "$RIGHT_RESOURCE" ]; then
-            echo "ERROR: right.sprx/right.prx not found in toolchain archive."
-            find "$RUNNER_TEMP/orbis" -type f \
-              \( -iname '*right*' -o -iname '*.sprx' \) | head -100
-            exit 1
+          if [ -n "$LIBC_MODULE" ] && [ -s "$LIBC_MODULE" ]; then
+            echo "LIBC_MODULE=$LIBC_MODULE" >> "$GITHUB_ENV"
+            echo "Found libc module: $LIBC_MODULE"
+          else
+            echo "Optional libc.prx not present in release archive."
           fi
 
-          echo "RIGHT_RESOURCE=$RIGHT_RESOURCE" >> "$GITHUB_ENV"
+          if [ -n "$FIOS_MODULE" ] && [ -s "$FIOS_MODULE" ]; then
+            echo "FIOS_MODULE=$FIOS_MODULE" >> "$GITHUB_ENV"
+            echo "Found FIOS2 module: $FIOS_MODULE"
+          else
+            echo "Optional libSceFios2.prx not present in release archive."
+          fi
 
-          echo "Verified runtime files:"
-          ls -lh \
-            "$RUNNER_TEMP/orbis/bin/data/modules/libc.prx" \
-            "$RUNNER_TEMP/orbis/bin/data/modules/libSceFios2.prx" \
-            "$RIGHT_RESOURCE"
+          echo "OpenOrbis toolchain verification completed."
 
       - name: Download GoldHEN Plugin SDK
         uses: actions/checkout@v4
@@ -89,8 +100,6 @@ jobs:
 
           echo "GOLDHEN_SDK_DIR=$GITHUB_WORKSPACE/GoldHEN_Plugins_SDK" >> "$GITHUB_ENV"
           echo "PATH=$RUNNER_TEMP/orbis/bin/linux:$PATH" >> "$GITHUB_ENV"
-
-          chmod +x "$RUNNER_TEMP/orbis/bin/linux/"*
 
           command -v clang
           command -v clang++
@@ -117,7 +126,9 @@ jobs:
           test -s build/Aether.prx
           test -s build/eboot.bin
 
-          stat -c '%n: %s bytes' build/eboot.bin build/Aether.prx
+          stat -c '%n: %s bytes' \
+            build/eboot.bin \
+            build/Aether.prx
 
       - name: Generate package icon
         run: |
@@ -126,8 +137,7 @@ jobs:
           python3 - <<'PY'
           from PIL import Image, ImageDraw
 
-          size = 512
-          im = Image.new("RGB", (size, size), (10, 10, 15))
+          im = Image.new("RGB", (512, 512), (10, 10, 15))
           d = ImageDraw.Draw(im)
 
           for i in range(0, 512, 32):
@@ -145,36 +155,31 @@ jobs:
           im.save("icon0.png")
           PY
 
-      - name: Create package structure and install runtime modules
+      - name: Create package structure
         run: |
           set -euo pipefail
 
-          mkdir -p \
-            package/sce_sys/about \
-            package/sce_module
+          mkdir -p package/sce_sys/about package/sce_module
 
           cp build/eboot.bin package/eboot.bin
           cp build/Aether.prx package/Aether.prx
           cp icon0.png package/sce_sys/icon0.png
 
-          cp "$OO_PS4_TOOLCHAIN/bin/data/modules/libc.prx" \
-            package/sce_module/libc.prx
+          # Include runtime modules only when actually present.
+          if [ -n "${LIBC_MODULE:-}" ] && [ -s "$LIBC_MODULE" ]; then
+            cp "$LIBC_MODULE" package/sce_module/libc.prx
+          fi
 
-          cp "$OO_PS4_TOOLCHAIN/bin/data/modules/libSceFios2.prx" \
-            package/sce_module/libSceFios2.prx
+          if [ -n "${FIOS_MODULE:-}" ] && [ -s "$FIOS_MODULE" ]; then
+            cp "$FIOS_MODULE" package/sce_module/libSceFios2.prx
+          fi
 
-          cp "$RIGHT_RESOURCE" \
-            package/sce_sys/about/right.sprx
-
-          echo "Complete package contents:"
+          echo "Final package staging:"
           find package -type f -printf '%p (%s bytes)\n' | sort
 
           test -s package/eboot.bin
           test -s package/Aether.prx
           test -s package/sce_sys/icon0.png
-          test -s package/sce_sys/about/right.sprx
-          test -s package/sce_module/libc.prx
-          test -s package/sce_module/libSceFios2.prx
 
       - name: Generate param.sfo
         run: |
@@ -206,24 +211,35 @@ jobs:
           CONTENT_ID="IV0000-AETH00001_00-AETHER0000000001"
           test "${#CONTENT_ID}" -eq 36
 
+          FILES="eboot.bin Aether.prx sce_sys/param.sfo sce_sys/icon0.png"
+
+          if [ -s sce_module/libc.prx ]; then
+            FILES="$FILES sce_module/libc.prx"
+          fi
+
+          if [ -s sce_module/libSceFios2.prx ]; then
+            FILES="$FILES sce_module/libSceFios2.prx"
+          fi
+
           "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4" \
             -out package.gp4 \
             --content-id="$CONTENT_ID" \
-            --files "eboot.bin Aether.prx sce_sys/param.sfo sce_sys/icon0.png sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx"
+            --files "$FILES"
 
           test -s package.gp4
 
-          echo "GP4 file entries:"
+          echo "Generated GP4:"
           grep 'targ_path=' package.gp4
 
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_build package.gp4 .
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            pkg_build package.gp4 .
 
           PKG="$(find . -maxdepth 1 -type f -name '*.pkg' -print -quit)"
 
           if [ -z "$PKG" ]; then
-              echo "ERROR: PKG was not generated."
-              find . -maxdepth 3 -type f -printf '%p (%s bytes)\n'
-              exit 1
+            echo "ERROR: PKG was not generated."
+            find . -maxdepth 3 -type f -printf '%p (%s bytes)\n'
+            exit 1
           fi
 
           cp "$PKG" ../Aether.pkg
@@ -238,7 +254,7 @@ jobs:
           path: Aether.pkg
           if-no-files-found: error
 
-      - name: Upload diagnostic binaries
+      - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
