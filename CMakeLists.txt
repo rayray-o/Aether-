@@ -18,6 +18,8 @@ endif()
 set(OO "${OO_PS4_TOOLCHAIN}")
 set(GH "${GOLDHEN_SDK_DIR}")
 
+find_program(LLD_EXECUTABLE NAMES ld.lld REQUIRED)
+
 foreach(required
     "${OO}/link.x"
     "${OO}/lib/crt1.o"
@@ -47,68 +49,79 @@ set(ORBIS_INCLUDE
     "${GH}/include"
 )
 
-set(ORBIS_LINK
-    -fuse-ld=lld
-    "-L${OO}/lib"
-    "-Wl,-m,elf_x86_64"
-    "-Wl,--script=${OO}/link.x"
-    "-Wl,--eh-frame-hdr"
-)
+set(ORBIS_LIB_DIR "${OO}/lib")
 
-# AETHER APPLICATION
+# ------------------------------------------------------------
+# AETHER APPLICATION OBJECTS
+# ------------------------------------------------------------
 
-add_executable(aether_app
+add_library(aether_app_objects OBJECT
     app/main.cpp
     "${GH}/source/GoldHEN.c"
     "${GH}/source/Syscall.c"
 )
 
-target_include_directories(aether_app PRIVATE
+target_include_directories(aether_app_objects PRIVATE
     ${ORBIS_INCLUDE}
 )
 
-target_compile_options(aether_app PRIVATE
+target_compile_options(aether_app_objects PRIVATE
     ${ORBIS_FLAGS}
 )
 
-target_link_options(aether_app PRIVATE
-    ${ORBIS_LINK}
-    -Wl,-e,_start
-    "${OO}/lib/crt1.o"
+set(APP_ELF "${CMAKE_BINARY_DIR}/AetherApp.elf")
+set(APP_EBOOT "${CMAKE_BINARY_DIR}/eboot.bin")
+
+add_custom_command(
+    OUTPUT "${APP_ELF}"
+    COMMAND "${LLD_EXECUTABLE}"
+        -m elf_x86_64
+        -pie
+        --script "${OO}/link.x"
+        --eh-frame-hdr
+        -o "${APP_ELF}"
+        "-L${ORBIS_LIB_DIR}"
+        "${OO}/lib/crt1.o"
+        $<TARGET_OBJECTS:aether_app_objects>
+        -lc
+        -lkernel
+        -lc++
+        -lSceLibcInternal
+        -lSceUserService
+        -lSceVideoOut
+        -lSceAudioOut
+        -lScePad
+        -lSceSysmodule
+        -lSceFreeType
+        -lSDL2
+        -lSDL2_image
+    DEPENDS aether_app_objects
+    COMMENT "Linking Aether PS4 application with OpenOrbis ld.lld"
+    COMMAND_EXPAND_LISTS
+    VERBATIM
 )
 
-target_link_libraries(aether_app PRIVATE
-    c
-    kernel
-    c++
-    SceUserService
-    SceVideoOut
-    SceAudioOut
-    ScePad
-    SceSysmodule
-    SceFreeType
-    SDL2
-    SDL2_image
-)
-
-set_target_properties(aether_app PROPERTIES
-    OUTPUT_NAME AetherApp
-    SUFFIX ".elf"
-)
-
-add_custom_command(TARGET aether_app POST_BUILD
+add_custom_command(
+    OUTPUT "${APP_EBOOT}"
     COMMAND "${OO}/bin/linux/create-fself"
-        "-in=$<TARGET_FILE:aether_app>"
-        "-out=${CMAKE_BINARY_DIR}/eboot.bin"
+        "-in=${APP_ELF}"
+        "-out=${APP_EBOOT}"
         --eboot eboot.bin
         --paid 0x3800000000000011
+    DEPENDS "${APP_ELF}"
     COMMENT "Creating Aether eboot.bin"
     VERBATIM
 )
 
-# AETHER GOLDHEN PLUGIN
+add_custom_target(aether_app ALL
+    DEPENDS "${APP_EBOOT}"
+)
 
-add_executable(aether_plugin
+# ------------------------------------------------------------
+# AETHER GOLDHEN PRX OBJECTS
+# ------------------------------------------------------------
+
+add_library(aether_plugin_objects OBJECT
     plugin/main.cpp
     "${GH}/crt/crtprx.c"
     "${GH}/source/GoldHEN.c"
@@ -119,60 +132,72 @@ add_executable(aether_plugin
     "${GH}/source/Utilities.c"
 )
 
-# GoldHEN's PRX CRT is compiled for the host target,
-# following the SDK's own Makefile convention.
 set_source_files_properties(
     "${GH}/crt/crtprx.c"
     PROPERTIES COMPILE_OPTIONS
-    "--target=x86_64-pc-linux-gnu;-fPIC;-fno-builtin;-nostdlib"
+    "--target=x86_64-pc-linux-gnu;-fPIC;-fno-builtin;-nostdlib;-isysroot;${OO};-isystem;${OO}/include"
 )
 
-target_include_directories(aether_plugin PRIVATE
+target_include_directories(aether_plugin_objects PRIVATE
     ${ORBIS_INCLUDE}
 )
 
-target_compile_definitions(aether_plugin PRIVATE
+target_compile_definitions(aether_plugin_objects PRIVATE
     DEBUG=0
     __USE_KLOG__
 )
 
-target_compile_options(aether_plugin PRIVATE
+target_compile_options(aether_plugin_objects PRIVATE
     ${ORBIS_FLAGS}
 )
 
-target_link_options(aether_plugin PRIVATE
-    ${ORBIS_LINK}
-    -nostartfiles
-    -Wl,-e,_init
+set(PLUGIN_ELF "${CMAKE_BINARY_DIR}/AetherPlugin.elf")
+set(PLUGIN_PRX "${CMAKE_BINARY_DIR}/Aether.prx")
+
+add_custom_command(
+    OUTPUT "${PLUGIN_ELF}"
+    COMMAND "${LLD_EXECUTABLE}"
+        -m elf_x86_64
+        -pie
+        --script "${OO}/link.x"
+        -e _init
+        --eh-frame-hdr
+        -o "${PLUGIN_ELF}"
+        "-L${ORBIS_LIB_DIR}"
+        $<TARGET_OBJECTS:aether_plugin_objects>
+        -lSceLibcInternal
+        -lkernel
+        -lSceSysmodule
+    DEPENDS aether_plugin_objects
+    COMMENT "Linking Aether GoldHEN PRX with the official SDK linker convention"
+    COMMAND_EXPAND_LISTS
+    VERBATIM
 )
 
-target_link_libraries(aether_plugin PRIVATE
-    SceLibcInternal
-    kernel
-    SceSysmodule
-)
-
-set_target_properties(aether_plugin PROPERTIES
-    OUTPUT_NAME AetherPlugin
-    SUFFIX ".elf"
-)
-
-add_custom_command(TARGET aether_plugin POST_BUILD
+add_custom_command(
+    OUTPUT "${PLUGIN_PRX}"
     COMMAND "${OO}/bin/linux/create-fself"
-        "-in=$<TARGET_FILE:aether_plugin>"
-        "-out=${CMAKE_BINARY_DIR}/Aether.prx"
+        "-in=${PLUGIN_ELF}"
+        "-out=${PLUGIN_PRX}"
         --lib=Aether.prx
         --paid 0x3800000000000011
+    DEPENDS "${PLUGIN_ELF}"
     COMMENT "Creating Aether.prx"
     VERBATIM
 )
 
-# BUILD VALIDATION
+add_custom_target(aether_plugin ALL
+    DEPENDS "${PLUGIN_PRX}"
+)
+
+# ------------------------------------------------------------
+# VALIDATION
+# ------------------------------------------------------------
 
 add_custom_target(aether_validate ALL
-    COMMAND "${CMAKE_COMMAND}" -E echo "Checking Aether outputs..."
+    COMMAND "${CMAKE_COMMAND}" -E echo "Validating Aether outputs..."
     COMMAND "${CMAKE_COMMAND}" -E env bash -c
-        "test -s '${CMAKE_BINARY_DIR}/eboot.bin' && test -s '${CMAKE_BINARY_DIR}/Aether.prx'"
+        "test -s '${APP_EBOOT}' && test -s '${PLUGIN_PRX}'"
     DEPENDS aether_app aether_plugin
     VERBATIM
 )
