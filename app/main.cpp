@@ -1,8 +1,8 @@
-
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cctype>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -15,25 +15,7 @@
 #include <errno.h>
 
 #include <SDL.h>
-#include <SDL_image.h>
-
 #include <GoldHEN.h>
-
-// ============================================================
-// AETHER - PS4 wallpaper manager
-// Title ID: AETH00001
-//
-// This application currently provides:
-// - SDL2 controller-driven interface
-// - Wallpaper file browser
-// - USB/data storage switching
-// - PNG/JPG import
-// - Settings persistence
-// - PRX deployment and GoldHEN load request
-//
-// The current Aether PRX is a diagnostic foundation.
-// Actual SceShellUI wallpaper composition is not implemented.
-// ============================================================
 
 static constexpr int SCREEN_W = 1280;
 static constexpr int SCREEN_H = 720;
@@ -53,10 +35,6 @@ static const char* STORAGE_ROOTS[] = {
 };
 
 static constexpr int STORAGE_ROOT_COUNT = 3;
-
-// ============================================================
-// DATA
-// ============================================================
 
 struct Settings {
     bool loop = true;
@@ -82,6 +60,7 @@ static Settings settings;
 
 static SDL_Window* window = nullptr;
 static SDL_Renderer* renderer = nullptr;
+static SDL_Surface* windowSurface = nullptr;
 static SDL_GameController* controller = nullptr;
 
 static std::vector<FileEntry> entries;
@@ -89,7 +68,6 @@ static std::vector<FileEntry> entries;
 static std::string currentDirectory = "/data";
 static std::string importRoot = "/mnt/usb0";
 static std::string selectedFile;
-
 static std::string statusMessage = "AETHER READY";
 
 static int selectedEntry = 0;
@@ -101,7 +79,7 @@ static bool browserOpen = false;
 static bool settingsOpen = false;
 
 // ============================================================
-// FILESYSTEM HELPERS
+// FILESYSTEM
 // ============================================================
 
 static bool pathExists(const std::string& path) {
@@ -111,11 +89,7 @@ static bool pathExists(const std::string& path) {
 
 static bool isDirectory(const std::string& path) {
     struct stat st {};
-    if (stat(path.c_str(), &st) != 0) {
-        return false;
-    }
-
-    return S_ISDIR(st.st_mode);
+    return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 static bool makeDirectory(const char* path) {
@@ -139,14 +113,8 @@ static std::string joinPath(
     const std::string& a,
     const std::string& b
 ) {
-    if (a.empty()) {
-        return b;
-    }
-
-    if (a.back() == '/') {
-        return a + b;
-    }
-
+    if (a.empty()) return b;
+    if (a.back() == '/') return a + b;
     return a + "/" + b;
 }
 
@@ -197,9 +165,7 @@ static bool copyFile(
 ) {
     int in = open(source.c_str(), O_RDONLY);
 
-    if (in < 0) {
-        return false;
-    }
+    if (in < 0) return false;
 
     int out = open(
         destination.c_str(),
@@ -218,15 +184,10 @@ static bool copyFile(
     while (true) {
         ssize_t bytesRead = read(in, buffer, sizeof(buffer));
 
-        if (bytesRead == 0) {
-            break;
-        }
+        if (bytesRead == 0) break;
 
         if (bytesRead < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-
+            if (errno == EINTR) continue;
             success = false;
             break;
         }
@@ -241,10 +202,7 @@ static bool copyFile(
             );
 
             if (bytesWritten < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-
+                if (errno == EINTR) continue;
                 success = false;
                 break;
             }
@@ -252,18 +210,11 @@ static bool copyFile(
             offset += bytesWritten;
         }
 
-        if (!success) {
-            break;
-        }
+        if (!success) break;
     }
 
-    if (close(in) != 0) {
-        success = false;
-    }
-
-    if (close(out) != 0) {
-        success = false;
-    }
+    if (close(in) != 0) success = false;
+    if (close(out) != 0) success = false;
 
     if (!success) {
         unlink(destination.c_str());
@@ -305,9 +256,7 @@ static void saveSettings() {
 static void loadSettings() {
     FILE* file = fopen(SETTINGS_FILE, "r");
 
-    if (!file) {
-        return;
-    }
+    if (!file) return;
 
     int loopValue = 1;
     int hudValue = 1;
@@ -360,9 +309,7 @@ static void loadSettings() {
 static void writeStatus(const std::string& message) {
     FILE* file = fopen(STATUS_FILE, "w");
 
-    if (!file) {
-        return;
-    }
+    if (!file) return;
 
     fprintf(file, "%s\n", message.c_str());
     fclose(file);
@@ -393,17 +340,13 @@ static void refreshDirectory() {
     while ((item = readdir(dir)) != nullptr) {
         std::string name = item->d_name;
 
-        if (name == "." || name == "..") {
-            continue;
-        }
+        if (name == "." || name == "..") continue;
 
         std::string fullPath = joinPath(currentDirectory, name);
 
         struct stat st {};
 
-        if (stat(fullPath.c_str(), &st) != 0) {
-            continue;
-        }
+        if (stat(fullPath.c_str(), &st) != 0) continue;
 
         FileEntry entry;
         entry.name = name;
@@ -459,9 +402,7 @@ static void openSelectedEntry() {
 }
 
 static void goToParentDirectory() {
-    if (currentDirectory == "/") {
-        return;
-    }
+    if (currentDirectory == "/") return;
 
     size_t slash = currentDirectory.find_last_of('/');
 
@@ -475,7 +416,7 @@ static void goToParentDirectory() {
 }
 
 // ============================================================
-// STORAGE ROOT SWITCHING
+// STORAGE
 // ============================================================
 
 static void cycleStorageRoot() {
@@ -494,7 +435,7 @@ static void cycleStorageRoot() {
 }
 
 // ============================================================
-// WALLPAPER IMPORT
+// IMPORT
 // ============================================================
 
 static bool importSelectedWallpaper() {
@@ -534,7 +475,7 @@ static bool importSelectedWallpaper() {
 }
 
 // ============================================================
-// PRX INSTALLATION / GOLDHEN
+// GOLDHEN PRX
 // ============================================================
 
 static bool installPlugin() {
@@ -560,12 +501,6 @@ static bool requestPluginLoad() {
         setStatus("PLUGIN NOT INSTALLED");
         return false;
     }
-
-    // GoldHEN SDK API:
-    // int sys_sdk_proc_prx_load(char* process_name, char* prx_path)
-    //
-    // The SDK targets the process by name. This requests loading
-    // the installed PRX into SceShellUI.
 
     char processName[] = "SceShellUI";
     char pluginPath[] = "/data/GoldHEN/plugins/Aether.prx";
@@ -593,10 +528,7 @@ static bool requestPluginLoad() {
 }
 
 static void deployAndLoadPlugin() {
-    if (!installPlugin()) {
-        return;
-    }
-
+    if (!installPlugin()) return;
     requestPluginLoad();
 }
 
@@ -614,32 +546,13 @@ static void setColor(
 }
 
 static void fillRect(
-    int x,
-    int y,
-    int w,
-    int h,
-    Uint8 r,
-    Uint8 g,
-    Uint8 b,
+    int x, int y, int w, int h,
+    Uint8 r, Uint8 g, Uint8 b,
     Uint8 a = 255
 ) {
     setColor(r, g, b, a);
-
     SDL_Rect rect { x, y, w, h };
     SDL_RenderFillRect(renderer, &rect);
-}
-
-static void drawLine(
-    int x1,
-    int y1,
-    int x2,
-    int y2,
-    Uint8 r,
-    Uint8 g,
-    Uint8 b
-) {
-    setColor(r, g, b);
-    SDL_RenderDrawLine(renderer, x1, y1, x2, y2);
 }
 
 static void drawText(
@@ -650,46 +563,43 @@ static void drawText(
     Uint8 g = 240,
     Uint8 b = 255
 ) {
-    // Minimal built-in 5x7 font for A-Z, 0-9 and common symbols.
-    // No external font asset is required.
-
     static const uint8_t font[][5] = {
-        {0x7E,0x11,0x11,0x11,0x7E}, // A
-        {0x7F,0x49,0x49,0x49,0x36}, // B
-        {0x3E,0x41,0x41,0x41,0x22}, // C
-        {0x7F,0x41,0x41,0x22,0x1C}, // D
-        {0x7F,0x49,0x49,0x49,0x41}, // E
-        {0x7F,0x09,0x09,0x09,0x01}, // F
-        {0x3E,0x41,0x49,0x49,0x7A}, // G
-        {0x7F,0x08,0x08,0x08,0x7F}, // H
-        {0x00,0x41,0x7F,0x41,0x00}, // I
-        {0x20,0x40,0x41,0x3F,0x01}, // J
-        {0x7F,0x08,0x14,0x22,0x41}, // K
-        {0x7F,0x40,0x40,0x40,0x40}, // L
-        {0x7F,0x02,0x0C,0x02,0x7F}, // M
-        {0x7F,0x04,0x08,0x10,0x7F}, // N
-        {0x3E,0x41,0x41,0x41,0x3E}, // O
-        {0x7F,0x09,0x09,0x09,0x06}, // P
-        {0x3E,0x41,0x51,0x21,0x5E}, // Q
-        {0x7F,0x09,0x19,0x29,0x46}, // R
-        {0x46,0x49,0x49,0x49,0x31}, // S
-        {0x01,0x01,0x7F,0x01,0x01}, // T
-        {0x3F,0x40,0x40,0x40,0x3F}, // U
-        {0x1F,0x20,0x40,0x20,0x1F}, // V
-        {0x3F,0x40,0x38,0x40,0x3F}, // W
-        {0x63,0x14,0x08,0x14,0x63}, // X
-        {0x07,0x08,0x70,0x08,0x07}, // Y
-        {0x61,0x51,0x49,0x45,0x43}, // Z
-        {0x3E,0x45,0x49,0x51,0x3E}, // 0
-        {0x00,0x42,0x7F,0x40,0x00}, // 1
-        {0x42,0x61,0x51,0x49,0x46}, // 2
-        {0x21,0x41,0x45,0x4B,0x31}, // 3
-        {0x18,0x14,0x12,0x7F,0x10}, // 4
-        {0x27,0x45,0x45,0x45,0x39}, // 5
-        {0x3C,0x4A,0x49,0x49,0x30}, // 6
-        {0x01,0x71,0x09,0x05,0x03}, // 7
-        {0x36,0x49,0x49,0x49,0x36}, // 8
-        {0x06,0x49,0x49,0x29,0x1E}, // 9
+        {0x7E,0x11,0x11,0x11,0x7E},
+        {0x7F,0x49,0x49,0x49,0x36},
+        {0x3E,0x41,0x41,0x41,0x22},
+        {0x7F,0x41,0x41,0x22,0x1C},
+        {0x7F,0x49,0x49,0x49,0x41},
+        {0x7F,0x09,0x09,0x09,0x01},
+        {0x3E,0x41,0x49,0x49,0x7A},
+        {0x7F,0x08,0x08,0x08,0x7F},
+        {0x00,0x41,0x7F,0x41,0x00},
+        {0x20,0x40,0x41,0x3F,0x01},
+        {0x7F,0x08,0x14,0x22,0x41},
+        {0x7F,0x40,0x40,0x40,0x40},
+        {0x7F,0x02,0x0C,0x02,0x7F},
+        {0x7F,0x04,0x08,0x10,0x7F},
+        {0x3E,0x41,0x41,0x41,0x3E},
+        {0x7F,0x09,0x09,0x09,0x06},
+        {0x3E,0x41,0x51,0x21,0x5E},
+        {0x7F,0x09,0x19,0x29,0x46},
+        {0x46,0x49,0x49,0x49,0x31},
+        {0x01,0x01,0x7F,0x01,0x01},
+        {0x3F,0x40,0x40,0x40,0x3F},
+        {0x1F,0x20,0x40,0x20,0x1F},
+        {0x3F,0x40,0x38,0x40,0x3F},
+        {0x63,0x14,0x08,0x14,0x63},
+        {0x07,0x08,0x70,0x08,0x07},
+        {0x61,0x51,0x49,0x45,0x43},
+        {0x3E,0x45,0x49,0x51,0x3E},
+        {0x00,0x42,0x7F,0x40,0x00},
+        {0x42,0x61,0x51,0x49,0x46},
+        {0x21,0x41,0x45,0x4B,0x31},
+        {0x18,0x14,0x12,0x7F,0x10},
+        {0x27,0x45,0x45,0x45,0x39},
+        {0x3C,0x4A,0x49,0x49,0x30},
+        {0x01,0x71,0x09,0x05,0x03},
+        {0x36,0x49,0x49,0x49,0x36},
+        {0x06,0x49,0x49,0x29,0x1E}
     };
 
     for (size_t i = 0; i < value.size(); ++i) {
@@ -707,9 +617,7 @@ static void drawText(
             index = 26 + c - '0';
         }
 
-        if (index < 0) {
-            continue;
-        }
+        if (index < 0) continue;
 
         for (int col = 0; col < 5; ++col) {
             for (int row = 0; row < 7; ++row) {
@@ -717,11 +625,8 @@ static void drawText(
                     fillRect(
                         x + static_cast<int>(i) * 8 + col,
                         y + row,
-                        1,
-                        1,
-                        r,
-                        g,
-                        b
+                        1, 1,
+                        r, g, b
                     );
                 }
             }
@@ -735,15 +640,7 @@ static void drawHeader() {
 
     drawText(42, 28, "AETHER", 0, 220, 245);
     drawText(190, 32, "PS4 WALLPAPER MANAGER", 150, 180, 195);
-
-    drawText(
-        SCREEN_W - 300,
-        32,
-        "AETH00001",
-        100,
-        180,
-        195
-    );
+    drawText(SCREEN_W - 300, 32, "AETH00001", 100, 180, 195);
 }
 
 static void drawFooter() {
@@ -753,9 +650,7 @@ static void drawFooter() {
         35,
         SCREEN_H - 35,
         "X SELECT   O BACK   TRIANGLE IMPORT   SQUARE STORAGE",
-        110,
-        210,
-        225
+        110, 210, 225
     );
 }
 
@@ -795,12 +690,9 @@ static void drawHome() {
     drawText(840, 360, WALLPAPER_ROOT);
     drawText(840, 420, "SELECTED FILE");
     drawText(
-        840,
-        450,
+        840, 450,
         selectedFile.empty() ? "NONE" : "SELECTED",
-        180,
-        220,
-        230
+        180, 220, 230
     );
 }
 
@@ -829,44 +721,19 @@ static void drawBrowser() {
 
         label += entries[i].name;
 
-        if (label.size() > 85) {
-            label.resize(85);
-        }
+        if (label.size() > 85) label.resize(85);
 
         drawText(
-            55,
-            y,
-            label,
+            55, y, label,
             i == selectedEntry ? 255 : 145,
             i == selectedEntry ? 255 : 180,
             i == selectedEntry ? 255 : 195
         );
     }
 
-    drawText(
-        990,
-        200,
-        "STORAGE",
-        0,
-        220,
-        240
-    );
-
-    drawText(
-        990,
-        240,
-        importRoot
-    );
-
-    drawText(
-        990,
-        310,
-        "SUPPORTED",
-        0,
-        220,
-        240
-    );
-
+    drawText(990, 200, "STORAGE", 0, 220, 240);
+    drawText(990, 240, importRoot);
+    drawText(990, 310, "SUPPORTED", 0, 220, 240);
     drawText(990, 345, "PNG");
     drawText(990, 375, "JPG");
     drawText(990, 405, "JPEG");
@@ -898,41 +765,16 @@ static void drawSettings() {
         }
 
         drawText(
-            65,
-            y,
-            options[i],
+            65, y, options[i],
             selectedMenu == i ? 255 : 150,
             selectedMenu == i ? 255 : 185,
             selectedMenu == i ? 255 : 200
         );
     }
 
-    drawText(
-        760,
-        210,
-        "LEFT / RIGHT TO CHANGE",
-        0,
-        220,
-        240
-    );
-
-    drawText(
-        760,
-        250,
-        "CROSS TO TOGGLE",
-        150,
-        190,
-        205
-    );
-
-    drawText(
-        760,
-        290,
-        "CIRCLE TO RETURN",
-        150,
-        190,
-        205
-    );
+    drawText(760, 210, "LEFT / RIGHT TO CHANGE", 0, 220, 240);
+    drawText(760, 250, "CROSS TO TOGGLE", 150, 190, 205);
+    drawText(760, 290, "CIRCLE TO RETURN", 150, 190, 205);
 }
 
 static void drawInterface() {
@@ -958,66 +800,46 @@ static void drawInterface() {
             35,
             SCREEN_H - 68,
             statusMessage.substr(0, 100),
-            0,
-            210,
-            225
+            0, 210, 225
         );
     }
 
-    SDL_RenderPresent(renderer);
+    // OpenOrbis SDL2 sample uses the window surface update path.
+    SDL_UpdateWindowSurface(window);
 }
 
 // ============================================================
-// SETTINGS CONTROLS
+// SETTINGS INPUT
 // ============================================================
 
 static void changeSetting(int direction) {
     switch (selectedMenu) {
-        case 0:
-            settings.loop = !settings.loop;
-            break;
-
-        case 1:
-            settings.hud = !settings.hud;
-            break;
-
-        case 2:
-            settings.parallax = !settings.parallax;
-            break;
-
-        case 3:
-            settings.effects = !settings.effects;
-            break;
+        case 0: settings.loop = !settings.loop; break;
+        case 1: settings.hud = !settings.hud; break;
+        case 2: settings.parallax = !settings.parallax; break;
+        case 3: settings.effects = !settings.effects; break;
 
         case 4:
             settings.speed = std::clamp(
-                settings.speed + direction * 5,
-                0,
-                100
+                settings.speed + direction * 5, 0, 100
             );
             break;
 
         case 5:
             settings.brightness = std::clamp(
-                settings.brightness + direction * 5,
-                0,
-                100
+                settings.brightness + direction * 5, 0, 100
             );
             break;
 
         case 6:
             settings.contrast = std::clamp(
-                settings.contrast + direction * 5,
-                0,
-                100
+                settings.contrast + direction * 5, 0, 100
             );
             break;
 
         case 7:
             settings.saturation = std::clamp(
-                settings.saturation + direction * 5,
-                0,
-                100
+                settings.saturation + direction * 5, 0, 100
             );
             break;
     }
@@ -1049,11 +871,7 @@ static void handleButton(SDL_GameControllerButton button) {
                 break;
 
             case SDL_CONTROLLER_BUTTON_A:
-                if (selectedMenu <= 3) {
-                    changeSetting(1);
-                } else {
-                    changeSetting(1);
-                }
+                changeSetting(1);
                 break;
 
             case SDL_CONTROLLER_BUTTON_B:
@@ -1165,10 +983,6 @@ static void handleButton(SDL_GameControllerButton button) {
     }
 }
 
-// ============================================================
-// KEYBOARD INPUT - USEFUL FOR TESTING
-// ============================================================
-
 static void handleKeyboard(SDL_Keycode key) {
     if (key == SDLK_ESCAPE) {
         if (browserOpen) {
@@ -1208,58 +1022,46 @@ static void handleKeyboard(SDL_Keycode key) {
 static bool initializeSDL() {
     if (SDL_Init(
         SDL_INIT_VIDEO |
-        SDL_INIT_GAMECONTROLLER |
-        SDL_INIT_JOYSTICK
+        SDL_INIT_JOYSTICK |
+        SDL_INIT_GAMECONTROLLER
     ) != 0) {
+        writeStatus(std::string("SDL INIT FAILED: ") + SDL_GetError());
         return false;
     }
 
     window = SDL_CreateWindow(
         "AETHER",
-        SDL_WINDOWPOS_CENTERED,
-        SDL_WINDOWPOS_CENTERED,
+        SDL_WINDOWPOS_UNDEFINED,
+        SDL_WINDOWPOS_UNDEFINED,
         SCREEN_W,
         SCREEN_H,
-        SDL_WINDOW_SHOWN
+        0
     );
 
     if (!window) {
+        writeStatus(std::string("SDL WINDOW FAILED: ") + SDL_GetError());
         return false;
     }
 
-    renderer = SDL_CreateRenderer(
-        window,
-        -1,
-        SDL_RENDERER_ACCELERATED |
-        SDL_RENDERER_PRESENTVSYNC
-    );
+    windowSurface = SDL_GetWindowSurface(window);
 
-    if (!renderer) {
-        renderer = SDL_CreateRenderer(
-            window,
-            -1,
-            SDL_RENDERER_SOFTWARE
-        );
-    }
-
-    if (!renderer) {
+    if (!windowSurface) {
+        writeStatus(std::string("SDL WINDOW SURFACE FAILED: ") + SDL_GetError());
         return false;
     }
 
-    SDL_SetRenderDrawBlendMode(
-        renderer,
-        SDL_BLENDMODE_BLEND
-    );
+    renderer = SDL_CreateSoftwareRenderer(windowSurface);
 
-    IMG_Init(IMG_INIT_PNG | IMG_INIT_JPG);
+    if (!renderer) {
+        writeStatus(std::string("SDL SOFTWARE RENDERER FAILED: ") + SDL_GetError());
+        return false;
+    }
 
     for (int i = 0; i < SDL_NumJoysticks(); ++i) {
         if (SDL_IsGameController(i)) {
             controller = SDL_GameControllerOpen(i);
 
-            if (controller) {
-                break;
-            }
+            if (controller) break;
         }
     }
 
@@ -1278,19 +1080,10 @@ int main(int argc, char** argv) {
     loadSettings();
 
     if (!initializeSDL()) {
-        writeStatus("SDL INITIALIZATION FAILED");
+        if (renderer) SDL_DestroyRenderer(renderer);
+        if (window) SDL_DestroyWindow(window);
 
-        if (renderer) {
-            SDL_DestroyRenderer(renderer);
-        }
-
-        if (window) {
-            SDL_DestroyWindow(window);
-        }
-
-        IMG_Quit();
         SDL_Quit();
-
         return 1;
     }
 
@@ -1341,22 +1134,12 @@ int main(int argc, char** argv) {
     }
 
     saveSettings();
-
     writeStatus("AETHER EXITED");
 
-    if (controller) {
-        SDL_GameControllerClose(controller);
-    }
+    if (controller) SDL_GameControllerClose(controller);
+    if (renderer) SDL_DestroyRenderer(renderer);
+    if (window) SDL_DestroyWindow(window);
 
-    if (renderer) {
-        SDL_DestroyRenderer(renderer);
-    }
-
-    if (window) {
-        SDL_DestroyWindow(window);
-    }
-
-    IMG_Quit();
     SDL_Quit();
 
     return 0;
