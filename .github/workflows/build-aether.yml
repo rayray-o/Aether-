@@ -53,6 +53,7 @@ jobs:
           test -f "$RUNNER_TEMP/orbis/include/SDL2/SDL.h"
           test -f "$RUNNER_TEMP/orbis/lib/libSDL2.a"
           test -f "$RUNNER_TEMP/orbis/bin/linux/create-fself"
+          test -f "$RUNNER_TEMP/orbis/bin/linux/create-gp4"
 
       - name: Download GoldHEN Plugin SDK
         uses: actions/checkout@v4
@@ -108,12 +109,13 @@ jobs:
                     outline=(0, 210, 255), width=5)
           d.ellipse((130, 130, 382, 382),
                     outline=(0, 100, 150), width=3)
+
           d.polygon(
               [(256, 125), (365, 340), (256, 290), (147, 340)],
               fill=(0, 190, 230)
           )
-          d.ellipse((235, 235, 277, 277), fill=(10, 10, 15))
 
+          d.ellipse((235, 235, 277, 277), fill=(10, 10, 15))
           im.save("icon0.png")
           PY
 
@@ -124,6 +126,10 @@ jobs:
           cp build/eboot.bin package/eboot.bin
           cp build/Aether.prx package/Aether.prx
           cp icon0.png package/sce_sys/icon0.png
+
+          test -s package/eboot.bin
+          test -s package/Aether.prx
+          test -s package/sce_sys/icon0.png
 
       - name: Generate param.sfo
         run: |
@@ -172,21 +178,47 @@ jobs:
             sfo_setentry param.sfo VERSION \
             --type Utf8 --maxsize 8 --value 1.00
 
-      - name: Generate GP4
+          test -s param.sfo
+
+      - name: Generate GP4 and build package
         run: |
+          set -euo pipefail
+
+          cd package
+
+          CONTENT_ID="IV0000-AETH00001_00-AETHERLIVEENGINE01"
+
+          echo "Generating GP4 from package root..."
+
           "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4" \
             -out package.gp4 \
-            --content-id IV0000-AETH00001_00-AETHERLIVEENGINE01 \
-            --files "package/eboot.bin package/Aether.prx package/sce_sys/param.sfo package/sce_sys/icon0.png"
+            --content-id="$CONTENT_ID" \
+            --files "eboot.bin Aether.prx sce_sys/param.sfo sce_sys/icon0.png"
 
-      - name: Build Aether.pkg
-        run: |
+          test -s package.gp4
+
+          echo "Checking GP4 paths..."
+          grep -E 'targ_path=|<dir ' package.gp4
+
+          echo "Building PKG..."
+
           "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
             pkg_build package.gp4 .
 
-          PKG=$(find . -maxdepth 2 -name '*.pkg' -type f | head -n 1)
-          test -n "$PKG"
-          cp "$PKG" Aether.pkg
+          PKG=$(find . -maxdepth 1 -type f -name '*.pkg' -print -quit)
+
+          if [ -z "$PKG" ]; then
+            echo "ERROR: PkgTool.Core did not produce a PKG."
+            find . -maxdepth 2 -type f -printf '%p (%s bytes)\n'
+            exit 1
+          fi
+
+          cp "$PKG" ../Aether.pkg
+
+          test -s ../Aether.pkg
+
+          echo "Aether.pkg generated:"
+          stat -c '%n: %s bytes' ../Aether.pkg
 
       - name: Upload Aether.pkg
         uses: actions/upload-artifact@v4
@@ -196,9 +228,12 @@ jobs:
           if-no-files-found: error
 
       - name: Upload diagnostic binaries
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Aether-build-diagnostics
           path: |
             build/Aether.prx
             build/eboot.bin
+            package/package.gp4
+          if-no-files-found: ignore
