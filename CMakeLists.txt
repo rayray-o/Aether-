@@ -1,4 +1,3 @@
-
 cmake_minimum_required(VERSION 3.20)
 
 project(Aether LANGUAGES C CXX)
@@ -19,6 +18,7 @@ set(OO "${OO_PS4_TOOLCHAIN}")
 set(GH "${GOLDHEN_SDK_DIR}")
 
 find_program(LLD_EXECUTABLE NAMES ld.lld REQUIRED)
+
 set(CREATE_FSELF "${OO}/bin/linux/create-fself")
 
 foreach(required
@@ -53,7 +53,9 @@ set(ORBIS_INCLUDE
 
 set(ORBIS_LIB_DIR "${OO}/lib")
 
+# ============================================================
 # APPLICATION OBJECTS
+# ============================================================
 
 add_library(aether_app_objects OBJECT
     app/main.cpp
@@ -69,7 +71,6 @@ target_compile_options(aether_app_objects PRIVATE
     ${ORBIS_FLAGS}
 )
 
-# Relative ELF input path is embedded as DT_SCE_FILENAME.
 set(APP_RELATIVE_DIR "aether_app/x64/Debug")
 set(APP_ELF "${CMAKE_BINARY_DIR}/${APP_RELATIVE_DIR}/AetherApp.elf")
 set(APP_OELF "${CMAKE_BINARY_DIR}/AetherApp.oelf")
@@ -95,9 +96,7 @@ add_custom_command(
         -lSceAudioOut
         -lScePad
         -lSceSysmodule
-        -lSceFreeType
         -lSDL2
-        -lSDL2_image
         "${OO}/lib/crt1.o"
         $<TARGET_OBJECTS:aether_app_objects>
     DEPENDS aether_app_objects
@@ -123,7 +122,9 @@ add_custom_target(aether_app ALL
     DEPENDS "${APP_EBOOT}" "${APP_OELF}"
 )
 
+# ============================================================
 # PRX OBJECTS
+# ============================================================
 
 add_library(aether_plugin_objects OBJECT
     plugin/main.cpp
@@ -198,7 +199,9 @@ add_custom_target(aether_plugin ALL
     DEPENDS "${PLUGIN_PRX}" "${PLUGIN_OELF}"
 )
 
-# VALIDATE ALL OUTPUTS
+# ============================================================
+# VALIDATE OUTPUTS
+# ============================================================
 
 add_custom_target(aether_validate ALL
     COMMAND bash -c
