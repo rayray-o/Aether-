@@ -50,9 +50,10 @@ set(ORBIS_INCLUDE
 )
 
 set(ORBIS_LIB_DIR "${OO}/lib")
+set(CREATE_FSELF "${OO}/bin/linux/create-fself")
 
 # ------------------------------------------------------------
-# AETHER APPLICATION OBJECTS
+# APPLICATION
 # ------------------------------------------------------------
 
 add_library(aether_app_objects OBJECT
@@ -81,8 +82,6 @@ add_custom_command(
         --eh-frame-hdr
         -o "${APP_ELF}"
         "-L${ORBIS_LIB_DIR}"
-        "${OO}/lib/crt1.o"
-        $<TARGET_OBJECTS:aether_app_objects>
         -lc
         -lkernel
         -lc++
@@ -95,17 +94,19 @@ add_custom_command(
         -lSceFreeType
         -lSDL2
         -lSDL2_image
+        "${OO}/lib/crt1.o"
+        $<TARGET_OBJECTS:aether_app_objects>
     DEPENDS aether_app_objects
-    COMMENT "Linking Aether PS4 application with OpenOrbis ld.lld"
     COMMAND_EXPAND_LISTS
+    COMMENT "Linking Aether application"
     VERBATIM
 )
 
 add_custom_command(
     OUTPUT "${APP_EBOOT}"
-    COMMAND "${OO}/bin/linux/create-fself"
-        "-in=${APP_ELF}"
-        "-out=${APP_EBOOT}"
+    COMMAND "${CREATE_FSELF}"
+        -in "${APP_ELF}"
+        --out "${APP_EBOOT}"
         --eboot eboot.bin
         --paid 0x3800000000000011
     DEPENDS "${APP_ELF}"
@@ -118,7 +119,7 @@ add_custom_target(aether_app ALL
 )
 
 # ------------------------------------------------------------
-# AETHER GOLDHEN PRX OBJECTS
+# GOLDHEN PRX
 # ------------------------------------------------------------
 
 add_library(aether_plugin_objects OBJECT
@@ -158,7 +159,6 @@ add_custom_command(
     OUTPUT "${PLUGIN_ELF}"
     COMMAND "${LLD_EXECUTABLE}"
         -m elf_x86_64
-        -pie
         --script "${OO}/link.x"
         -e _init
         --eh-frame-hdr
@@ -169,16 +169,16 @@ add_custom_command(
         -lkernel
         -lSceSysmodule
     DEPENDS aether_plugin_objects
-    COMMENT "Linking Aether GoldHEN PRX with the official SDK linker convention"
     COMMAND_EXPAND_LISTS
+    COMMENT "Linking Aether GoldHEN PRX"
     VERBATIM
 )
 
 add_custom_command(
     OUTPUT "${PLUGIN_PRX}"
-    COMMAND "${OO}/bin/linux/create-fself"
-        "-in=${PLUGIN_ELF}"
-        "-out=${PLUGIN_PRX}"
+    COMMAND "${CREATE_FSELF}"
+        -in "${PLUGIN_ELF}"
+        --out "${PLUGIN_PRX}"
         --lib=Aether.prx
         --paid 0x3800000000000011
     DEPENDS "${PLUGIN_ELF}"
@@ -191,13 +191,14 @@ add_custom_target(aether_plugin ALL
 )
 
 # ------------------------------------------------------------
-# VALIDATION
+# OUTPUT VALIDATION WITH DIAGNOSTICS
 # ------------------------------------------------------------
 
 add_custom_target(aether_validate ALL
-    COMMAND "${CMAKE_COMMAND}" -E echo "Validating Aether outputs..."
-    COMMAND "${CMAKE_COMMAND}" -E env bash -c
-        "test -s '${APP_EBOOT}' && test -s '${PLUGIN_PRX}'"
+    COMMAND "${CMAKE_COMMAND}" -E echo
+        "Checking generated Aether files..."
+    COMMAND bash -c
+        "echo 'Build directory contents:'; ls -lah '${CMAKE_BINARY_DIR}'; echo; test -s '${APP_EBOOT}' || { echo 'ERROR: eboot.bin missing or empty'; exit 1; }; test -s '${PLUGIN_PRX}' || { echo 'ERROR: Aether.prx missing or empty'; exit 1; }; echo 'Both outputs exist and are non-empty.'"
     DEPENDS aether_app aether_plugin
     VERBATIM
 )
