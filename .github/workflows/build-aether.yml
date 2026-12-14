@@ -25,29 +25,15 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            cmake ninja-build make \
-            clang lld \
-            curl wget unzip tar \
-            python3 python3-pip \
-            zip
+          sudo apt-get install -y cmake ninja-build make clang lld curl wget unzip tar python3 python3-pip zip
 
       - name: Download OpenOrbis PS4 Toolchain
         run: |
           mkdir -p "$RUNNER_TEMP/orbis"
-
-          curl -fL \
-            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
-            -o "$RUNNER_TEMP/orbis.tar.gz"
-
-          tar -xzf "$RUNNER_TEMP/orbis.tar.gz" \
-            --strip-components=2 \
-            -C "$RUNNER_TEMP/orbis"
-
+          curl -fL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz -o "$RUNNER_TEMP/orbis.tar.gz"
+          tar -xzf "$RUNNER_TEMP/orbis.tar.gz" --strip-components=2 -C "$RUNNER_TEMP/orbis"
           echo "OO_PS4_TOOLCHAIN=$RUNNER_TEMP/orbis" >> "$GITHUB_ENV"
-
           chmod +x "$RUNNER_TEMP/orbis"/bin/linux/*
-
           test -f "$RUNNER_TEMP/orbis/link.x"
           test -f "$RUNNER_TEMP/orbis/lib/crt1.o"
           test -f "$RUNNER_TEMP/orbis/include/SDL2/SDL.h"
@@ -66,9 +52,7 @@ jobs:
         run: |
           echo "GOLDHEN_SDK_DIR=$GITHUB_WORKSPACE/GoldHEN_Plugins_SDK" >> "$GITHUB_ENV"
           echo "PATH=$RUNNER_TEMP/orbis/bin/linux:$PATH" >> "$GITHUB_ENV"
-
           chmod +x "$RUNNER_TEMP/orbis/bin/linux/"*
-
           command -v clang
           command -v clang++
           command -v ld.lld
@@ -86,14 +70,12 @@ jobs:
       - name: Compile Aether PRX and application
         run: |
           cmake --build build --verbose
-
           test -s build/Aether.prx
           test -s build/eboot.bin
 
       - name: Generate package icon
         run: |
           python3 -m pip install --user pillow
-
           python3 - <<'PY'
           from PIL import Image, ImageDraw
 
@@ -105,16 +87,9 @@ jobs:
               d.line((i, 0, i, 512), fill=(15, 35, 48), width=1)
               d.line((0, i, 512, i), fill=(15, 35, 48), width=1)
 
-          d.ellipse((90, 90, 422, 422),
-                    outline=(0, 210, 255), width=5)
-          d.ellipse((130, 130, 382, 382),
-                    outline=(0, 100, 150), width=3)
-
-          d.polygon(
-              [(256, 125), (365, 340), (256, 290), (147, 340)],
-              fill=(0, 190, 230)
-          )
-
+          d.ellipse((90, 90, 422, 422), outline=(0, 210, 255), width=5)
+          d.ellipse((130, 130, 382, 382), outline=(0, 100, 150), width=3)
+          d.polygon([(256, 125), (365, 340), (256, 290), (147, 340)], fill=(0, 190, 230))
           d.ellipse((235, 235, 277, 277), fill=(10, 10, 15))
           im.save("icon0.png")
           PY
@@ -122,11 +97,9 @@ jobs:
       - name: Create package structure
         run: |
           mkdir -p package/sce_sys
-
           cp build/eboot.bin package/eboot.bin
           cp build/Aether.prx package/Aether.prx
           cp icon0.png package/sce_sys/icon0.png
-
           test -s package/eboot.bin
           test -s package/Aether.prx
           test -s package/sce_sys/icon0.png
@@ -137,58 +110,27 @@ jobs:
 
           "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_new param.sfo
 
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            sfo_setentry param.sfo APP_TYPE \
-            --type Integer --maxsize 4 --value 1
-
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            sfo_setentry param.sfo APP_VER \
-            --type Utf8 --maxsize 8 --value 1.00
-
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            sfo_setentry param.sfo ATTRIBUTE \
-            --type Integer --maxsize 4 --value 0
-
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            sfo_setentry param.sfo CATEGORY \
-            --type Utf8 --maxsize 4 --value gd
-
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            sfo_setentry param.sfo CONTENT_ID \
-            --type Utf8 --maxsize 48 \
-            --value IV0000-AETH00001_00-AETHERLIVEENGINE01
-
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            sfo_setentry param.sfo DOWNLOAD_DATA_SIZE \
-            --type Integer --maxsize 4 --value 0
-
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            sfo_setentry param.sfo SYSTEM_VER \
-            --type Integer --maxsize 4 --value 0
-
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            sfo_setentry param.sfo TITLE \
-            --type Utf8 --maxsize 128 --value AETHER
-
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            sfo_setentry param.sfo TITLE_ID \
-            --type Utf8 --maxsize 12 --value AETH00001
-
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            sfo_setentry param.sfo VERSION \
-            --type Utf8 --maxsize 8 --value 1.00
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo APP_TYPE --type Integer --maxsize 4 --value 1
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo APP_VER --type Utf8 --maxsize 8 --value 1.00
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo ATTRIBUTE --type Integer --maxsize 4 --value 0
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo CATEGORY --type Utf8 --maxsize 4 --value gd
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value IV0000-AETH00001_00-AETHER0000000001
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo SYSTEM_VER --type Integer --maxsize 4 --value 0
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo TITLE --type Utf8 --maxsize 128 --value AETHER
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo TITLE_ID --type Utf8 --maxsize 12 --value AETH00001
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo VERSION --type Utf8 --maxsize 8 --value 1.00
 
           test -s param.sfo
 
       - name: Generate GP4 and build package
         run: |
           set -euo pipefail
-
           cd package
 
-          CONTENT_ID="IV0000-AETH00001_00-AETHERLIVEENGINE01"
+          CONTENT_ID="IV0000-AETH00001_00-AETHER0000000001"
 
-          echo "Generating GP4 from package root..."
+          test "${#CONTENT_ID}" -eq 36
 
           "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4" \
             -out package.gp4 \
@@ -197,27 +139,21 @@ jobs:
 
           test -s package.gp4
 
-          echo "Checking GP4 paths..."
-          grep -E 'targ_path=|<dir ' package.gp4
+          echo "GP4 file entries:"
+          grep 'targ_path=' package.gp4
 
-          echo "Building PKG..."
-
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
-            pkg_build package.gp4 .
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_build package.gp4 .
 
           PKG=$(find . -maxdepth 1 -type f -name '*.pkg' -print -quit)
 
           if [ -z "$PKG" ]; then
-            echo "ERROR: PkgTool.Core did not produce a PKG."
+            echo "ERROR: PKG was not generated."
             find . -maxdepth 2 -type f -printf '%p (%s bytes)\n'
             exit 1
           fi
 
           cp "$PKG" ../Aether.pkg
-
           test -s ../Aether.pkg
-
-          echo "Aether.pkg generated:"
           stat -c '%n: %s bytes' ../Aether.pkg
 
       - name: Upload Aether.pkg
