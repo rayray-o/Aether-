@@ -20,6 +20,8 @@ set(GH "${GOLDHEN_SDK_DIR}")
 
 find_program(LLD_EXECUTABLE NAMES ld.lld REQUIRED)
 
+set(CREATE_FSELF "${OO}/bin/linux/create-fself")
+
 foreach(required
     "${OO}/link.x"
     "${OO}/lib/crt1.o"
@@ -29,6 +31,7 @@ foreach(required
     "${GH}/source/GoldHEN.c"
     "${GH}/source/Syscall.c"
     "${GH}/crt/crtprx.c"
+    "${CREATE_FSELF}"
 )
     if(NOT EXISTS "${required}")
         message(FATAL_ERROR "Required build file missing: ${required}")
@@ -50,11 +53,8 @@ set(ORBIS_INCLUDE
 )
 
 set(ORBIS_LIB_DIR "${OO}/lib")
-set(CREATE_FSELF "${OO}/bin/linux/create-fself")
 
-# ------------------------------------------------------------
-# APPLICATION
-# ------------------------------------------------------------
+# APPLICATION OBJECTS
 
 add_library(aether_app_objects OBJECT
     app/main.cpp
@@ -71,6 +71,7 @@ target_compile_options(aether_app_objects PRIVATE
 )
 
 set(APP_ELF "${CMAKE_BINARY_DIR}/AetherApp.elf")
+set(APP_OELF "${CMAKE_BINARY_DIR}/AetherApp.oelf")
 set(APP_EBOOT "${CMAKE_BINARY_DIR}/eboot.bin")
 
 add_custom_command(
@@ -98,29 +99,26 @@ add_custom_command(
         $<TARGET_OBJECTS:aether_app_objects>
     DEPENDS aether_app_objects
     COMMAND_EXPAND_LISTS
-    COMMENT "Linking Aether application"
     VERBATIM
 )
 
 add_custom_command(
-    OUTPUT "${APP_EBOOT}"
+    OUTPUT "${APP_EBOOT}" "${APP_OELF}"
     COMMAND "${CREATE_FSELF}"
-        -in "${APP_ELF}"
-        --out "${APP_EBOOT}"
-        --eboot eboot.bin
+        "-in=${APP_ELF}"
+        "--out=${APP_OELF}"
+        "--eboot=${APP_EBOOT}"
         --paid 0x3800000000000011
     DEPENDS "${APP_ELF}"
-    COMMENT "Creating Aether eboot.bin"
+    COMMENT "Generating Aether application SELF"
     VERBATIM
 )
 
 add_custom_target(aether_app ALL
-    DEPENDS "${APP_EBOOT}"
+    DEPENDS "${APP_EBOOT}" "${APP_OELF}"
 )
 
-# ------------------------------------------------------------
-# GOLDHEN PRX
-# ------------------------------------------------------------
+# PRX OBJECTS
 
 add_library(aether_plugin_objects OBJECT
     plugin/main.cpp
@@ -153,6 +151,7 @@ target_compile_options(aether_plugin_objects PRIVATE
 )
 
 set(PLUGIN_ELF "${CMAKE_BINARY_DIR}/AetherPlugin.elf")
+set(PLUGIN_OELF "${CMAKE_BINARY_DIR}/AetherPlugin.oelf")
 set(PLUGIN_PRX "${CMAKE_BINARY_DIR}/Aether.prx")
 
 add_custom_command(
@@ -170,35 +169,30 @@ add_custom_command(
         -lSceSysmodule
     DEPENDS aether_plugin_objects
     COMMAND_EXPAND_LISTS
-    COMMENT "Linking Aether GoldHEN PRX"
     VERBATIM
 )
 
 add_custom_command(
-    OUTPUT "${PLUGIN_PRX}"
+    OUTPUT "${PLUGIN_PRX}" "${PLUGIN_OELF}"
     COMMAND "${CREATE_FSELF}"
-        -in "${PLUGIN_ELF}"
-        --out "${PLUGIN_PRX}"
-        --lib=Aether.prx
+        "-in=${PLUGIN_ELF}"
+        "--out=${PLUGIN_OELF}"
+        "--lib=${PLUGIN_PRX}"
         --paid 0x3800000000000011
     DEPENDS "${PLUGIN_ELF}"
-    COMMENT "Creating Aether.prx"
+    COMMENT "Generating Aether GoldHEN PRX"
     VERBATIM
 )
 
 add_custom_target(aether_plugin ALL
-    DEPENDS "${PLUGIN_PRX}"
+    DEPENDS "${PLUGIN_PRX}" "${PLUGIN_OELF}"
 )
 
-# ------------------------------------------------------------
-# OUTPUT VALIDATION WITH DIAGNOSTICS
-# ------------------------------------------------------------
+# VALIDATE ALL FOUR OUTPUTS
 
 add_custom_target(aether_validate ALL
-    COMMAND "${CMAKE_COMMAND}" -E echo
-        "Checking generated Aether files..."
     COMMAND bash -c
-        "echo 'Build directory contents:'; ls -lah '${CMAKE_BINARY_DIR}'; echo; test -s '${APP_EBOOT}' || { echo 'ERROR: eboot.bin missing or empty'; exit 1; }; test -s '${PLUGIN_PRX}' || { echo 'ERROR: Aether.prx missing or empty'; exit 1; }; echo 'Both outputs exist and are non-empty.'"
+        "set -eu; for f in '${APP_ELF}' '${APP_OELF}' '${APP_EBOOT}' '${PLUGIN_ELF}' '${PLUGIN_OELF}' '${PLUGIN_PRX}'; do if [ ! -s \"$f\" ]; then echo \"MISSING OR EMPTY: $f\"; exit 1; fi; echo \"OK: $f ($(stat -c%s \"$f\") bytes)\"; done"
     DEPENDS aether_app aether_plugin
     VERBATIM
 )
