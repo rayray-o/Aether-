@@ -29,24 +29,39 @@ jobs:
 
       - name: Download OpenOrbis PS4 Toolchain
         run: |
+          set -euo pipefail
+
           mkdir -p "$RUNNER_TEMP/orbis"
-          curl -fL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz -o "$RUNNER_TEMP/orbis.tar.gz"
-          tar -xzf "$RUNNER_TEMP/orbis.tar.gz" --strip-components=2 -C "$RUNNER_TEMP/orbis"
+
+          curl -fL \
+            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
+            -o "$RUNNER_TEMP/orbis.tar.gz"
+
+          tar -xzf "$RUNNER_TEMP/orbis.tar.gz" \
+            --strip-components=2 \
+            -C "$RUNNER_TEMP/orbis"
 
           echo "OO_PS4_TOOLCHAIN=$RUNNER_TEMP/orbis" >> "$GITHUB_ENV"
 
           chmod +x "$RUNNER_TEMP/orbis"/bin/linux/*
 
-          test -f "$RUNNER_TEMP/orbis/link.x"
-          test -f "$RUNNER_TEMP/orbis/lib/crt1.o"
-          test -f "$RUNNER_TEMP/orbis/include/SDL2/SDL.h"
-          test -f "$RUNNER_TEMP/orbis/lib/libSDL2.a"
-          test -f "$RUNNER_TEMP/orbis/bin/linux/create-fself"
-          test -f "$RUNNER_TEMP/orbis/bin/linux/create-gp4"
+          test -s "$RUNNER_TEMP/orbis/link.x"
+          test -s "$RUNNER_TEMP/orbis/lib/crt1.o"
+          test -s "$RUNNER_TEMP/orbis/include/SDL2/SDL.h"
+          test -s "$RUNNER_TEMP/orbis/lib/libSDL2.a"
+          test -s "$RUNNER_TEMP/orbis/bin/linux/create-fself"
+          test -s "$RUNNER_TEMP/orbis/bin/linux/create-gp4"
 
-          # Required OpenOrbis package runtime modules.
-          test -s "$RUNNER_TEMP/orbis/bin/data/modules/libc.prx"
-          test -s "$RUNNER_TEMP/orbis/bin/data/modules/libSceFios2.prx"
+          # Actual output locations from OpenOrbis src/modules/build-and-copy.sh
+          test -s "$RUNNER_TEMP/orbis/src/libc.prx"
+          test -s "$RUNNER_TEMP/orbis/src/libSceFios2.prx"
+          test -s "$RUNNER_TEMP/orbis/src/right.sprx"
+
+          echo "Verified OpenOrbis support files:"
+          ls -lh \
+            "$RUNNER_TEMP/orbis/src/libc.prx" \
+            "$RUNNER_TEMP/orbis/src/libSceFios2.prx" \
+            "$RUNNER_TEMP/orbis/src/right.sprx"
 
       - name: Download GoldHEN Plugin SDK
         uses: actions/checkout@v4
@@ -57,6 +72,8 @@ jobs:
 
       - name: Configure environment
         run: |
+          set -euo pipefail
+
           echo "GOLDHEN_SDK_DIR=$GITHUB_WORKSPACE/GoldHEN_Plugins_SDK" >> "$GITHUB_ENV"
           echo "PATH=$RUNNER_TEMP/orbis/bin/linux:$PATH" >> "$GITHUB_ENV"
 
@@ -68,6 +85,8 @@ jobs:
 
       - name: Configure Aether
         run: |
+          set -euo pipefail
+
           cmake -S . -B build \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -79,6 +98,7 @@ jobs:
       - name: Compile Aether PRX and application
         run: |
           set -euo pipefail
+
           cmake --build build --verbose
 
           test -s build/Aether.prx
@@ -103,7 +123,10 @@ jobs:
 
           d.ellipse((90, 90, 422, 422), outline=(0, 210, 255), width=5)
           d.ellipse((130, 130, 382, 382), outline=(0, 100, 150), width=3)
-          d.polygon([(256, 125), (365, 340), (256, 290), (147, 340)], fill=(0, 190, 230))
+          d.polygon(
+              [(256, 125), (365, 340), (256, 290), (147, 340)],
+              fill=(0, 190, 230)
+          )
           d.ellipse((235, 235, 277, 277), fill=(10, 10, 15))
 
           im.save("icon0.png")
@@ -121,26 +144,17 @@ jobs:
           cp build/Aether.prx package/Aether.prx
           cp icon0.png package/sce_sys/icon0.png
 
-          # Official OpenOrbis runtime modules.
-          cp "$OO_PS4_TOOLCHAIN/bin/data/modules/libc.prx" \
+          # Correct OpenOrbis generated module locations.
+          cp "$OO_PS4_TOOLCHAIN/src/libc.prx" \
             package/sce_module/libc.prx
 
-          cp "$OO_PS4_TOOLCHAIN/bin/data/modules/libSceFios2.prx" \
+          cp "$OO_PS4_TOOLCHAIN/src/libSceFios2.prx" \
             package/sce_module/libSceFios2.prx
 
-          # Locate the official sample's right-side package resource.
-          RIGHT_RESOURCE="$(find "$OO_PS4_TOOLCHAIN/samples" \
-            -type f \( -name 'right.sprx' -o -name 'right.prx' \) \
-            -print -quit)"
+          cp "$OO_PS4_TOOLCHAIN/src/right.sprx" \
+            package/sce_sys/about/right.sprx
 
-          if [ -z "$RIGHT_RESOURCE" ]; then
-            echo "ERROR: OpenOrbis right.sprx/right.prx resource not found."
-            exit 1
-          fi
-
-          cp "$RIGHT_RESOURCE" package/sce_sys/about/right.sprx
-
-          echo "Package contents:"
+          echo "Complete package contents:"
           find package -type f -printf '%p (%s bytes)\n' | sort
 
           test -s package/eboot.bin
@@ -153,6 +167,7 @@ jobs:
       - name: Generate param.sfo
         run: |
           set -euo pipefail
+
           cd package/sce_sys
 
           "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_new param.sfo
@@ -173,6 +188,7 @@ jobs:
       - name: Generate GP4 and build package
         run: |
           set -euo pipefail
+
           cd package
 
           CONTENT_ID="IV0000-AETH00001_00-AETHER0000000001"
@@ -193,14 +209,14 @@ jobs:
           PKG="$(find . -maxdepth 1 -type f -name '*.pkg' -print -quit)"
 
           if [ -z "$PKG" ]; then
-            echo "ERROR: PKG was not generated."
-            find . -maxdepth 3 -type f -printf '%p (%s bytes)\n'
-            exit 1
+              echo "ERROR: PKG was not generated."
+              find . -maxdepth 3 -type f -printf '%p (%s bytes)\n'
+              exit 1
           fi
 
           cp "$PKG" ../Aether.pkg
-          test -s ../Aether.pkg
 
+          test -s ../Aether.pkg
           stat -c '%n: %s bytes' ../Aether.pkg
 
       - name: Upload Aether.pkg
