@@ -359,7 +359,11 @@ jobs:
 
           "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
             sfo_setentry param.sfo CATEGORY \
-            --type Utf8 --maxsize 4 --value gd
+            --type Utf8 --maxsize 4 --value gde
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo FORMAT \
+            --type Utf8 --maxsize 4 --value obs
 
           "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
             sfo_setentry param.sfo CONTENT_ID \
@@ -372,7 +376,7 @@ jobs:
 
           "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
             sfo_setentry param.sfo SYSTEM_VER \
-            --type Integer --maxsize 4 --value 0
+            --type Integer --maxsize 4 --value 1020
 
           "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
             sfo_setentry param.sfo TITLE \
