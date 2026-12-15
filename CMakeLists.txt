@@ -23,8 +23,6 @@ foreach(required
     "${OO}/include/SDL2/SDL.h"
     "${OO}/lib/libSDL2.a"
     "${OO}/include/ft2build.h"
-    "${OO}/lib/libSceFreeType.a"
-    "${OO}/lib/libScePigletv2VSH.a"
     "${GH}/include/GoldHEN.h"
     "${GH}/source/GoldHEN.c"
     "${GH}/source/Syscall.c"
@@ -44,6 +42,21 @@ set(ORBIS_INCLUDE
     "${GH}/include"
 )
 set(ORBIS_LIB_DIR "${OO}/lib")
+
+# OpenOrbis packages the FreeType import library with a platform-dependent
+# linker suffix. Search both SDK library roots instead of assuming .a.
+find_library(SCE_FREETYPE_LIBRARY
+    NAMES SceFreeType
+    PATHS "${OO}/lib" "${OO}/usr/lib"
+    NO_DEFAULT_PATH
+)
+if(NOT SCE_FREETYPE_LIBRARY)
+    message(FATAL_ERROR
+        "OpenOrbis FreeType import library not found. Expected a linkable "
+        "libSceFreeType file under ${OO}/lib or ${OO}/usr/lib."
+    )
+endif()
+message(STATUS "Using PS4 FreeType import library: ${SCE_FREETYPE_LIBRARY}")
 
 add_library(aether_app_objects OBJECT
     app/main.cpp
@@ -66,7 +79,7 @@ add_custom_command(
         $<TARGET_OBJECTS:aether_app_objects>
         -lc -lkernel -lc++ -lSceLibcInternal
         -lSceUserService -lSceVideoOut -lSceAudioOut -lScePad -lSceSysmodule
-        -lSceFreeType -lSDL2 -lScePigletv2VSH
+        "${SCE_FREETYPE_LIBRARY}" -lSDL2
         "${OO}/lib/crt1.o"
     DEPENDS aether_app_objects
     COMMAND_EXPAND_LISTS
