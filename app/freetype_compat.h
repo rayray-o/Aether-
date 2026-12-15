@@ -33,6 +33,24 @@ FT_Error FT_Load_Glyph(
 
 #ifdef __cplusplus
 }
+
+inline FT_Error FT_New_Face(
+    FT_Library* library,
+    const char* filepathname,
+    FT_Long face_index,
+    FT_Face* face
+) {
+    if (!library) {
+        return 1;
+    }
+
+    return FT_New_Face(
+        *library,
+        filepathname,
+        face_index,
+        face
+    );
+}
 #endif
 
 #ifndef FT_Load_Char
