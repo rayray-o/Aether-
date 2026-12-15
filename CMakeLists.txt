@@ -63,9 +63,7 @@ find_library(SCE_FREETYPE_LIBRARY
 )
 
 if(NOT SCE_FREETYPE_LIBRARY)
-    message(FATAL_ERROR
-        "OpenOrbis FreeType library not found"
-    )
+    message(FATAL_ERROR "OpenOrbis FreeType library not found")
 endif()
 
 message(STATUS "FreeType library: ${SCE_FREETYPE_LIBRARY}")
@@ -118,6 +116,15 @@ add_custom_command(
 
         "${SCE_FREETYPE_LIBRARY}"
         -lSDL2
+
+        # SDL-PS4 static library dependencies.
+        -lSceSystemService
+        -lSceSysUtil
+        -lSceSysmodule
+        -lSceUserService
+        -lSceAudioOut
+        -lScePad
+        -lScePigletv2VSH
 
         "${OO}/lib/crt1.o"
 
