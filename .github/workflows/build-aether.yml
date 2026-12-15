@@ -48,10 +48,12 @@ jobs:
         run: |
           set -euo pipefail
           git clone --depth 1 --branch ps4 https://github.com/bucanero/SDL-PS4.git SDL-PS4
-          cmake -S SDL-PS4 -B SDL-PS4/orbis --toolchain SDL-PS4/cmake/openorbis.cmake \
+          test -s SDL-PS4/cmake/openorbis.cmake
+          cmake -S SDL-PS4 -B SDL-PS4/orbis \
+            --toolchain "$GITHUB_WORKSPACE/SDL-PS4/cmake/openorbis.cmake" \
             -DCMAKE_BUILD_TYPE=Release \
             -DHAVE_GCC_WERROR_DECLARATION_AFTER_STATEMENT=FALSE
-          cmake --build SDL-PS4/orbis -j "$(nproc)"
+          cmake --build SDL-PS4/orbis --parallel "$(nproc)"
           test -s SDL-PS4/orbis/libSDL2.a
           cp SDL-PS4/orbis/libSDL2.a "$OO_PS4_TOOLCHAIN/lib/libSDL2.a"
 
