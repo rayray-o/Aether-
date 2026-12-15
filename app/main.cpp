@@ -1,3 +1,4 @@
+
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -1292,78 +1293,85 @@ static bool openControllerDevice(int deviceIndex) {
 }
 
 static bool initializeSDL() {
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
-    SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
+    // Keep a persistent breadcrumb before every operation that can fail inside
+    // the PS4 SDL/Piglet startup path. This survives an app-side early exit.
+    writeStatus("BOOT 01: SDL_INIT_START");
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
         writeStatus(std::string("SDL INIT FAILED: ") + SDL_GetError());
         return false;
     }
 
+    writeStatus("BOOT 02: SDL_INIT_OK");
+
     SDL_JoystickEventState(SDL_ENABLE);
     SDL_GameControllerEventState(SDL_ENABLE);
 
-    // Prefer desktop fullscreen so the game display's native resolution is used.
-    window = SDL_CreateWindow("AETHER",
-        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        UI_W, UI_H, SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
-
-    if (window) {
-        fullscreenActive = true;
-    } else {
-        SDL_ClearError();
-        window = SDL_CreateWindow("AETHER",
-            SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-            UI_W, UI_H, SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN);
-        if (window) fullscreenActive = true;
-    }
-
-    if (!window) {
-        SDL_ClearError();
-        window = SDL_CreateWindow("AETHER",
-            SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-            UI_W, UI_H, SDL_WINDOW_OPENGL);
-        fullscreenActive = false;
-    }
+    // The SDL-PS4 backend creates its EGL/GLES surface internally. Its own
+    // accelerated test application uses a plain 1920x1080 window with flags 0.
+    // Do not request SDL_WINDOW_OPENGL or fullscreen mode flags here: the
+    // fullscreen path calls PS4_SetDisplayMode and recreates the EGL surface
+    // before the renderer has created its GL context.
+    writeStatus("BOOT 03: WINDOW_CREATE_START");
+    window = SDL_CreateWindow("AETHER", 0, 0, 1920, 1080, 0);
 
     if (!window) {
         writeStatus(std::string("SDL WINDOW FAILED: ") + SDL_GetError());
         return false;
     }
 
-    // SDL-PS4 supplies the Piglet-backed GLES2 renderer. Do not silently fall
-    // back to the stock software renderer: that is the source of the 1 FPS UI.
+    fullscreenActive = true;
+    writeStatus("BOOT 04: WINDOW_CREATED");
+
+    // SDL-PS4 automatically selects its Piglet-backed GLES2 renderer.
+    // Renderer index 0 matches the SDL-PS4 reference test.
     renderer = SDL_CreateRenderer(
-        window, -1,
+        window, 0,
         SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC
     );
+
     if (!renderer) {
+        const std::string firstRendererError = SDL_GetError();
         SDL_ClearError();
-        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+        renderer = SDL_CreateRenderer(window, 0, SDL_RENDERER_ACCELERATED);
+
+        if (!renderer) {
+            writeStatus(
+                "GPU RENDERER FAILED: " + firstRendererError +
+                " / " + SDL_GetError()
+            );
+            return false;
+        }
     }
-    if (!renderer) {
-        writeStatus(std::string("GPU RENDERER FAILED: ") + SDL_GetError());
-        return false;
-    }
+
+    writeStatus("BOOT 05: GPU_RENDERER_CREATED");
 
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     if (SDL_RenderSetLogicalSize(renderer, UI_W, UI_H) != 0) {
-        // Rendering still works at the window size if logical scaling is unavailable.
-        writeStatus(std::string("LOGICAL SCALE UNAVAILABLE: ") + SDL_GetError());
+        // Rendering can still proceed at the native 1920x1080 window size.
+        SDL_Log("AETHER: logical scaling unavailable: %s", SDL_GetError());
     }
 
+    writeStatus("BOOT 06: FONT_INITIALIZATION_START");
     if (!initializeFontAtlas()) {
-        return false;
+        // Keep the graphics UI alive if the optional font subsystem fails.
+        // drawText() safely skips text while the rest of the panels render.
+        SDL_Log("AETHER: font initialization failed; continuing without text");
+        writeStatus("BOOT 07: FONT_INITIALIZATION_FAILED_CONTINUING");
+    } else {
+        writeStatus("BOOT 07: FONT_INITIALIZATION_OK");
     }
 
     connectedJoystickCount = SDL_NumJoysticks();
     for (int i = 0; i < connectedJoystickCount; ++i) {
         if (openControllerDevice(i)) break;
     }
+
     if (!controllerConnected) {
         setStatus("AETHER READY - CONNECT CONTROLLER");
     }
 
+    writeStatus("BOOT 08: SDL_STARTUP_COMPLETE");
     return true;
 }
 
@@ -1376,6 +1384,7 @@ int main(int argc, char** argv) {
     (void)argv;
 
     ensureDirectories();
+    writeStatus("BOOT 00: MAIN_ENTERED");
     loadSettings();
 
     if (!initializeSDL()) {
@@ -1395,6 +1404,9 @@ int main(int argc, char** argv) {
         setStatus("AETHER READY - NO CONTROLLER DETECTED");
 
     lastFrameTicks = SDL_GetTicks();
+    bool firstFramePresented = false;
+    writeStatus("BOOT 09: MAIN_LOOP_ENTERED");
+
     while (running) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -1464,6 +1476,11 @@ int main(int argc, char** argv) {
         }
 
         drawInterface();
+
+        if (!firstFramePresented) {
+            firstFramePresented = true;
+            writeStatus("BOOT 10: FIRST_FRAME_PRESENTED");
+        }
 
         // Piglet's accelerated renderer handles presentation pacing when vsync is active.
         SDL_Delay(1);
