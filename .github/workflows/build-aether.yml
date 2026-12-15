@@ -1,4 +1,6 @@
+
 name: Build Aether PS4
+
 on:
   workflow_dispatch:
   push:
@@ -9,12 +11,14 @@ on:
       - 'assets/**'
       - 'CMakeLists.txt'
       - '.github/**'
+
 permissions:
   contents: read
 
 jobs:
   build:
     runs-on: ubuntu-22.04
+
     steps:
       - name: Checkout Aether
         uses: actions/checkout@v4
@@ -22,40 +26,116 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build make clang lld curl wget unzip tar python3 python3-pip zip
+          sudo apt-get install -y \
+            cmake ninja-build make clang lld binutils \
+            curl wget unzip tar python3 python3-pip zip
 
       - name: Download OpenOrbis PS4 Toolchain
         run: |
           set -euo pipefail
+
           mkdir -p "$RUNNER_TEMP/orbis"
-          curl -fL https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz -o "$RUNNER_TEMP/orbis.tar.gz"
-          tar -xzf "$RUNNER_TEMP/orbis.tar.gz" --strip-components=2 -C "$RUNNER_TEMP/orbis"
+
+          curl -fL \
+            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
+            -o "$RUNNER_TEMP/orbis.tar.gz"
+
+          tar -xzf "$RUNNER_TEMP/orbis.tar.gz" \
+            --strip-components=2 \
+            -C "$RUNNER_TEMP/orbis"
+
           echo "OO_PS4_TOOLCHAIN=$RUNNER_TEMP/orbis" >> "$GITHUB_ENV"
+
           chmod +x "$RUNNER_TEMP/orbis"/bin/linux/*
-          for f in link.x lib/crt1.o include/SDL2/SDL.h include/ft2build.h bin/linux/create-fself bin/linux/create-gp4; do
-            test -s "$RUNNER_TEMP/orbis/$f" || { echo "Missing toolchain file: $f"; exit 1; }
+
+          for f in \
+            link.x \
+            lib/crt1.o \
+            include/SDL2/SDL.h \
+            include/ft2build.h \
+            bin/linux/create-fself \
+            bin/linux/create-gp4
+          do
+            test -s "$RUNNER_TEMP/orbis/$f" || {
+              echo "Missing toolchain file: $f"
+              exit 1
+            }
           done
+
           echo "OpenOrbis FreeType linker candidates:"
-          find "$RUNNER_TEMP/orbis/lib" "$RUNNER_TEMP/orbis/usr/lib" -maxdepth 1 -type f -iname '*freetype*' -print 2>/dev/null || true
+          find "$RUNNER_TEMP/orbis/lib" "$RUNNER_TEMP/orbis/usr/lib" \
+            -maxdepth 1 -type f -iname '*freetype*' -print 2>/dev/null || true
+
           echo "OpenOrbis Piglet linker candidates:"
-          find "$RUNNER_TEMP/orbis/lib" "$RUNNER_TEMP/orbis/usr/lib" -maxdepth 1 -type f -iname '*piglet*' -print 2>/dev/null || true
+          find "$RUNNER_TEMP/orbis/lib" "$RUNNER_TEMP/orbis/usr/lib" \
+            -maxdepth 1 -type f -iname '*piglet*' -print 2>/dev/null || true
+
           LIBC_MODULE="$(find "$RUNNER_TEMP/orbis" -type f -name libc.prx -print -quit || true)"
           FIOS_MODULE="$(find "$RUNNER_TEMP/orbis" -type f -name libSceFios2.prx -print -quit || true)"
-          if [ -n "$LIBC_MODULE" ] && [ -s "$LIBC_MODULE" ]; then echo "LIBC_MODULE=$LIBC_MODULE" >> "$GITHUB_ENV"; fi
-          if [ -n "$FIOS_MODULE" ] && [ -s "$FIOS_MODULE" ]; then echo "FIOS_MODULE=$FIOS_MODULE" >> "$GITHUB_ENV"; fi
+
+          if [ -n "$LIBC_MODULE" ] && [ -s "$LIBC_MODULE" ]; then
+            echo "LIBC_MODULE=$LIBC_MODULE" >> "$GITHUB_ENV"
+          fi
+
+          if [ -n "$FIOS_MODULE" ] && [ -s "$FIOS_MODULE" ]; then
+            echo "FIOS_MODULE=$FIOS_MODULE" >> "$GITHUB_ENV"
+          fi
 
       - name: Build accelerated SDL-PS4 (Piglet GLES2)
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch ps4 https://github.com/bucanero/SDL-PS4.git SDL-PS4
+
+          echo "Checking native archive tools..."
+          command -v ar
+          command -v ranlib
+
+          ar --version
+          ranlib --version
+
+          git clone --depth 1 --branch ps4 \
+            https://github.com/bucanero/SDL-PS4.git SDL-PS4
+
           test -s SDL-PS4/cmake/openorbis.cmake
+
+          echo "Configuring SDL-PS4 with explicit archive tools..."
+
           cmake -S SDL-PS4 -B SDL-PS4/orbis \
             --toolchain "$GITHUB_WORKSPACE/SDL-PS4/cmake/openorbis.cmake" \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_AR=/usr/bin/ar \
+            -DCMAKE_RANLIB=/usr/bin/ranlib \
+            -DCMAKE_C_COMPILER_AR=/usr/bin/ar \
+            -DCMAKE_CXX_COMPILER_AR=/usr/bin/ar \
+            -DCMAKE_C_COMPILER_RANLIB=/usr/bin/ranlib \
+            -DCMAKE_CXX_COMPILER_RANLIB=/usr/bin/ranlib \
             -DHAVE_GCC_WERROR_DECLARATION_AFTER_STATEMENT=FALSE
-          cmake --build SDL-PS4/orbis --parallel "$(nproc)"
+
+          echo "Verifying CMake archive configuration..."
+
+          grep -E \
+            '^(CMAKE_AR|CMAKE_RANLIB|CMAKE_C_COMPILER_AR|CMAKE_CXX_COMPILER_AR):' \
+            SDL-PS4/orbis/CMakeCache.txt || true
+
+          echo "Building SDL-PS4..."
+
+          if ! cmake --build SDL-PS4/orbis --parallel "$(nproc)"; then
+            echo "SDL-PS4 build failed. Archive configuration follows:"
+            grep -E 'CMAKE_(AR|RANLIB|C_COMPILER_AR|CXX_COMPILER_AR)' \
+              SDL-PS4/orbis/CMakeCache.txt || true
+
+            echo "Generated SDL archive commands:"
+            find SDL-PS4/orbis/CMakeFiles -name link.txt -type f \
+              -exec sh -c 'echo "----- $1"; cat "$1"' _ {} \; || true
+
+            exit 1
+          fi
+
           test -s SDL-PS4/orbis/libSDL2.a
-          cp SDL-PS4/orbis/libSDL2.a "$OO_PS4_TOOLCHAIN/lib/libSDL2.a"
+
+          cp SDL-PS4/orbis/libSDL2.a \
+            "$OO_PS4_TOOLCHAIN/lib/libSDL2.a"
+
+          echo "SDL-PS4 accelerated library built successfully."
 
       - name: Download GoldHEN Plugin SDK
         uses: actions/checkout@v4
@@ -71,43 +151,86 @@ jobs:
 
       - name: Configure Aether
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+          set -euo pipefail
+
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
             -DOO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
             -DGOLDHEN_SDK_DIR="$GOLDHEN_SDK_DIR"
 
       - name: Compile Aether PRX and application
         run: |
           set -euo pipefail
+
           cmake --build build --verbose
+
           test -s build/Aether.prx
           test -s build/eboot.bin
-          stat -c '%n: %s bytes' build/eboot.bin build/Aether.prx
+
+          stat -c '%n: %s bytes' \
+            build/eboot.bin \
+            build/Aether.prx
 
       - name: Generate package icon
         run: |
           python3 -m pip install --user pillow
+
           python3 - <<'PY'
           from PIL import Image, ImageDraw
+
           im = Image.new("RGB", (512, 512), (8, 9, 12))
           d = ImageDraw.Draw(im)
-          d.rounded_rectangle((74, 74, 438, 438), radius=82, outline=(225, 227, 233), width=5)
-          d.line((160, 350, 256, 140, 352, 350), fill=(245, 246, 248), width=15)
-          d.line((203, 280, 309, 280), fill=(170, 174, 183), width=9)
+
+          d.rounded_rectangle(
+              (74, 74, 438, 438),
+              radius=82,
+              outline=(225, 227, 233),
+              width=5
+          )
+
+          d.line(
+              (160, 350, 256, 140, 352, 350),
+              fill=(245, 246, 248),
+              width=15
+          )
+
+          d.line(
+              (203, 280, 309, 280),
+              fill=(170, 174, 183),
+              width=9
+          )
+
           im.save("icon0.png")
           PY
 
       - name: Create package structure
         run: |
           set -euo pipefail
-          mkdir -p package/sce_sys/about package/sce_module package/assets
+
+          mkdir -p \
+            package/sce_sys/about \
+            package/sce_module \
+            package/assets
+
           cp build/eboot.bin package/eboot.bin
           cp build/Aether.prx package/Aether.prx
           cp icon0.png package/sce_sys/icon0.png
-          cp assets/Inter-Regular.otf package/assets/Inter-Regular.otf
+
+          cp assets/Inter-Regular.otf \
+            package/assets/Inter-Regular.otf
+
           cp assets/OFL.txt package/assets/OFL.txt
-          if [ -n "${LIBC_MODULE:-}" ] && [ -s "$LIBC_MODULE" ]; then cp "$LIBC_MODULE" package/sce_module/libc.prx; fi
-          if [ -n "${FIOS_MODULE:-}" ] && [ -s "$FIOS_MODULE" ]; then cp "$FIOS_MODULE" package/sce_module/libSceFios2.prx; fi
+
+          if [ -n "${LIBC_MODULE:-}" ] && [ -s "$LIBC_MODULE" ]; then
+            cp "$LIBC_MODULE" package/sce_module/libc.prx
+          fi
+
+          if [ -n "${FIOS_MODULE:-}" ] && [ -s "$FIOS_MODULE" ]; then
+            cp "$FIOS_MODULE" package/sce_module/libSceFios2.prx
+          fi
+
           test -s package/eboot.bin
           test -s package/Aether.prx
           test -s package/assets/Inter-Regular.otf
@@ -115,35 +238,90 @@ jobs:
       - name: Generate param.sfo
         run: |
           set -euo pipefail
+
           cd package/sce_sys
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_new param.sfo
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo APP_TYPE --type Integer --maxsize 4 --value 1
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo APP_VER --type Utf8 --maxsize 8 --value 1.00
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo ATTRIBUTE --type Integer --maxsize 4 --value 0
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo CATEGORY --type Utf8 --maxsize 4 --value gd
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo CONTENT_ID --type Utf8 --maxsize 48 --value IV0000-AETH00001_00-AETHER0000000001
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo SYSTEM_VER --type Integer --maxsize 4 --value 0
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo TITLE --type Utf8 --maxsize 128 --value AETHER
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo TITLE_ID --type Utf8 --maxsize 12 --value AETH00001
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" sfo_setentry param.sfo VERSION --type Utf8 --maxsize 8 --value 1.00
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_new param.sfo
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo APP_TYPE \
+            --type Integer --maxsize 4 --value 1
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo APP_VER \
+            --type Utf8 --maxsize 8 --value 1.00
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo ATTRIBUTE \
+            --type Integer --maxsize 4 --value 0
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo CATEGORY \
+            --type Utf8 --maxsize 4 --value gd
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo CONTENT_ID \
+            --type Utf8 --maxsize 48 \
+            --value IV0000-AETH00001_00-AETHER0000000001
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo DOWNLOAD_DATA_SIZE \
+            --type Integer --maxsize 4 --value 0
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo SYSTEM_VER \
+            --type Integer --maxsize 4 --value 0
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo TITLE \
+            --type Utf8 --maxsize 128 --value AETHER
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo TITLE_ID \
+            --type Utf8 --maxsize 12 --value AETH00001
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            sfo_setentry param.sfo VERSION \
+            --type Utf8 --maxsize 8 --value 1.00
+
           test -s param.sfo
 
       - name: Generate GP4 and build package
         run: |
           set -euo pipefail
+
           cd package
+
           CONTENT_ID="IV0000-AETH00001_00-AETHER0000000001"
+
           FILES="eboot.bin Aether.prx sce_sys/param.sfo sce_sys/icon0.png assets/Inter-Regular.otf assets/OFL.txt"
-          if [ -s sce_module/libc.prx ]; then FILES="$FILES sce_module/libc.prx"; fi
-          if [ -s sce_module/libSceFios2.prx ]; then FILES="$FILES sce_module/libSceFios2.prx"; fi
-          "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4" -out package.gp4 --content-id="$CONTENT_ID" --files "$FILES"
+
+          if [ -s sce_module/libc.prx ]; then
+            FILES="$FILES sce_module/libc.prx"
+          fi
+
+          if [ -s sce_module/libSceFios2.prx ]; then
+            FILES="$FILES sce_module/libSceFios2.prx"
+          fi
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4" \
+            -out package.gp4 \
+            --content-id="$CONTENT_ID" \
+            --files "$FILES"
+
           test -s package.gp4
-          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" pkg_build package.gp4 .
+
+          "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core" \
+            pkg_build package.gp4 .
+
           PKG="$(find . -maxdepth 1 -type f -name '*.pkg' -print -quit)"
+
           test -n "$PKG"
+
           cp "$PKG" ../Aether.pkg
           test -s ../Aether.pkg
+
           stat -c '%n: %s bytes' ../Aether.pkg
 
       - name: Upload Aether.pkg
