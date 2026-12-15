@@ -22,8 +22,6 @@
 #include <orbis/Sysmodule.h>
 #include <GoldHEN.h>
 
-// Aether UI uses a 1280x720 logical canvas. SDL scales it to the actual
-// fullscreen surface, so the same layout fills 720p and 1080p displays.
 static constexpr int UI_W = 1280;
 static constexpr int UI_H = 720;
 
@@ -464,8 +462,6 @@ static void drawRoundFill(int x, int y, int w, int h, int radius,
         return;
     }
 
-    // Fill the central body in two rectangles, then draw only the curved rows.
-    // This avoids hundreds of SDL calls for each large translucent panel.
     fillRect(x + radius, y, w - radius * 2, h, r, g, b, a);
     fillRect(x, y + radius, w, h - radius * 2, r, g, b, a);
 
@@ -481,15 +477,12 @@ static void drawRoundOutline(int x, int y, int w, int h, int radius,
                              Uint8 r, Uint8 g, Uint8 b, Uint8 a = 255) {
     if (w <= 0 || h <= 0) return;
     radius = std::max(0, std::min(radius, std::min(w, h) / 2));
-    // A restrained rectangular stroke is cheaper than a per-pixel rounded path;
-    // the translucent rounded fill and inset highlight carry the glass effect.
     setColor(r, g, b, a);
     SDL_Rect outline { x, y, w, h };
     SDL_RenderDrawRect(renderer, &outline);
 }
 
 static void glassPanel(int x, int y, int w, int h, bool highlighted = false) {
-    // Layered translucent fills create a glass-like surface without textures.
     drawRoundFill(x + 4, y + 7, w, h, 22, 0, 0, 0, 105);
     drawRoundFill(x, y, w, h, 22, 224, 226, 232, 22);
     drawRoundFill(x + 2, y + 2, w - 4, h - 4, 20, 24, 25, 29, 105);
@@ -506,7 +499,6 @@ static void glassPanel(int x, int y, int w, int h, bool highlighted = false) {
 }
 
 static void drawGlowRing(int cx, int cy, int radius, Uint8 alpha) {
-    // Lightweight octagonal rings avoid a math-library dependency on PS4.
     const int diagonal = (radius * 7) / 10;
     const int px[8] = {
         cx, cx + diagonal, cx + radius, cx + diagonal,
@@ -522,33 +514,73 @@ static void drawGlowRing(int cx, int cy, int radius, Uint8 alpha) {
     }
 }
 
-
 // ============================================================
 // SMOOTH INTER TYPEFACE
 // ============================================================
 
 static bool initializeFontAtlas() {
-    // OpenOrbis requires the system FreeType module to be loaded explicitly.
-    const int fontModuleResult = sceSysmoduleLoadModule(ORBIS_SYSMODULE_FREETYPE_OL);
+    writeStatus("FONT 00: MODULE_LOAD_START");
+
+    const int fontModuleResult =
+        sceSysmoduleLoadModule(ORBIS_SYSMODULE_FREETYPE_OL);
+
     if (fontModuleResult < 0) {
-        writeStatus("FREETYPE SYSTEM MODULE FAILED TO LOAD");
+        writeStatus(
+            "FONT ERROR: FREETYPE_MODULE_LOAD_FAILED: " +
+            std::to_string(fontModuleResult)
+        );
         return false;
     }
 
-    if (FT_Init_FreeType(&fontLibrary) != 0) {
-        writeStatus("FONT ENGINE INITIALIZATION FAILED");
+    writeStatus("FONT 01: MODULE_LOAD_OK");
+    writeStatus("FONT 02: FT_INIT_START");
+
+    const FT_Error initResult = FT_Init_FreeType(&fontLibrary);
+
+    if (initResult != 0 || !fontLibrary) {
+        writeStatus(
+            "FONT ERROR: FT_INIT_FREETYPE_FAILED: " +
+            std::to_string(initResult)
+        );
         return false;
     }
 
-    if (FT_New_Face(&fontLibrary, "/app0/assets/Inter-Regular.otf", 0, &fontFace) != 0) {
-        writeStatus("AETHER FONT FILE MISSING");
+    writeStatus("FONT 03: FT_INIT_OK");
+    writeStatus("FONT 04: FT_NEW_FACE_START");
+
+    // IMPORTANT:
+    // FT_New_Face expects an FT_Library handle, not FT_Library*.
+    // Passing &fontLibrary passes the address of the handle variable and
+    // can crash inside FreeType while opening the font.
+    const FT_Error faceResult = FT_New_Face(
+        fontLibrary,
+        "/app0/assets/Inter-Regular.otf",
+        0,
+        &fontFace
+    );
+
+    if (faceResult != 0 || !fontFace) {
+        writeStatus(
+            "FONT ERROR: FT_NEW_FACE_FAILED: " +
+            std::to_string(faceResult)
+        );
         return false;
     }
 
-    if (FT_Set_Pixel_Sizes(fontFace, 0, 48) != 0) {
-        writeStatus("FONT SIZE INITIALIZATION FAILED");
+    writeStatus("FONT 05: FT_NEW_FACE_OK");
+    writeStatus("FONT 06: PIXEL_SIZE_START");
+
+    const FT_Error pixelSizeResult = FT_Set_Pixel_Sizes(fontFace, 0, 48);
+
+    if (pixelSizeResult != 0) {
+        writeStatus(
+            "FONT ERROR: FT_SET_PIXEL_SIZES_FAILED: " +
+            std::to_string(pixelSizeResult)
+        );
         return false;
     }
+
+    writeStatus("FONT 07: PIXEL_SIZE_OK");
 
     constexpr int atlasWidth = 1024;
     constexpr int atlasHeight = 384;
@@ -556,26 +588,59 @@ static bool initializeFontAtlas() {
     constexpr int cellHeight = 64;
     constexpr int columns = 16;
 
+    writeStatus("FONT 08: ATLAS_SURFACE_CREATE_START");
+
     SDL_Surface* atlas = SDL_CreateRGBSurfaceWithFormat(
         0, atlasWidth, atlasHeight, 32, SDL_PIXELFORMAT_RGBA32
     );
+
     if (!atlas) {
-        writeStatus(std::string("FONT ATLAS SURFACE FAILED: ") + SDL_GetError());
+        writeStatus(
+            std::string("FONT ERROR: ATLAS_SURFACE_FAILED: ") +
+            SDL_GetError()
+        );
         return false;
     }
 
-    const Uint32 transparent = SDL_MapRGBA(atlas->format, 255, 255, 255, 0);
-    SDL_FillRect(atlas, nullptr, transparent);
+    const Uint32 transparent = SDL_MapRGBA(
+        atlas->format, 255, 255, 255, 0
+    );
+
+    if (SDL_FillRect(atlas, nullptr, transparent) != 0) {
+        const std::string error = SDL_GetError();
+        SDL_FreeSurface(atlas);
+        writeStatus("FONT ERROR: ATLAS_CLEAR_FAILED: " + error);
+        return false;
+    }
+
+    writeStatus("FONT 09: ATLAS_SURFACE_READY");
 
     if (SDL_LockSurface(atlas) != 0) {
+        const std::string error = SDL_GetError();
         SDL_FreeSurface(atlas);
-        writeStatus(std::string("FONT ATLAS LOCK FAILED: ") + SDL_GetError());
+        writeStatus("FONT ERROR: ATLAS_LOCK_FAILED: " + error);
         return false;
     }
 
+    writeStatus("FONT 10: GLYPH_LOOP_START");
+
+    int renderedGlyphs = 0;
+
     for (int character = 32; character <= 126; ++character) {
-        if (FT_Load_Char(fontFace, static_cast<FT_ULong>(character),
-                         FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0) {
+        if (((character - 32) % 16) == 0) {
+            writeStatus(
+                "FONT 11: GLYPH_BATCH_" +
+                std::to_string(character)
+            );
+        }
+
+        const FT_Error loadResult = FT_Load_Char(
+            fontFace,
+            static_cast<FT_ULong>(character),
+            FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL
+        );
+
+        if (loadResult != 0) {
             continue;
         }
 
@@ -585,51 +650,148 @@ static bool initializeFontAtlas() {
         const int cellY = (index / columns) * cellHeight;
 
         FontGlyph& output = fontGlyphs[character];
+
         output.source = SDL_Rect {
-            cellX, cellY,
+            cellX,
+            cellY,
             static_cast<int>(glyph->bitmap.width),
             static_cast<int>(glyph->bitmap.rows)
         };
+
         output.left = glyph->bitmap_left;
         output.top = glyph->bitmap_top;
         output.advance = static_cast<int>(glyph->advance.x >> 6);
 
-        for (unsigned int row = 0; row < glyph->bitmap.rows; ++row) {
-            const int sourceRow = glyph->bitmap.pitch >= 0
-                ? static_cast<int>(row)
-                : static_cast<int>(glyph->bitmap.rows - 1 - row);
-            const unsigned char* source = glyph->bitmap.buffer +
-                sourceRow * std::abs(glyph->bitmap.pitch);
+        const FT_Bitmap& bitmap = glyph->bitmap;
+
+        if (bitmap.width == 0 || bitmap.rows == 0) {
+            ++renderedGlyphs;
+            continue;
+        }
+
+        if (!bitmap.buffer ||
+            bitmap.width > static_cast<unsigned int>(cellWidth) ||
+            bitmap.rows > static_cast<unsigned int>(cellHeight)) {
+            output.source.w = 0;
+            output.source.h = 0;
+            continue;
+        }
+
+        const int pitch = static_cast<int>(bitmap.pitch);
+        const int absolutePitch = std::abs(pitch);
+
+        unsigned int minimumRowBytes = 0;
+
+        if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+            minimumRowBytes = (bitmap.width + 7U) / 8U;
+        } else if (bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
+            minimumRowBytes = bitmap.width;
+        } else {
+            output.source.w = 0;
+            output.source.h = 0;
+            continue;
+        }
+
+        if (absolutePitch <= 0 ||
+            static_cast<unsigned int>(absolutePitch) < minimumRowBytes) {
+            output.source.w = 0;
+            output.source.h = 0;
+            continue;
+        }
+
+        ++renderedGlyphs;
+
+        for (unsigned int row = 0; row < bitmap.rows; ++row) {
+            const unsigned int sourceRow = pitch >= 0
+                ? row
+                : bitmap.rows - 1U - row;
+
+            const unsigned char* source = bitmap.buffer +
+                static_cast<size_t>(sourceRow) *
+                static_cast<size_t>(absolutePitch);
 
             Uint32* destination = reinterpret_cast<Uint32*>(
                 static_cast<Uint8*>(atlas->pixels) +
                 (cellY + static_cast<int>(row)) * atlas->pitch
             );
 
-            for (unsigned int column = 0; column < glyph->bitmap.width; ++column) {
+            for (unsigned int column = 0;
+                 column < bitmap.width;
+                 ++column) {
+
                 Uint8 alpha = 0;
-                if (glyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
-                    alpha = (source[column / 8] & (0x80 >> (column % 8))) ? 255 : 0;
-                } else if (glyph->bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
+
+                if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+                    alpha = (
+                        source[column / 8U] &
+                        (0x80U >> (column % 8U))
+                    ) ? 255 : 0;
+                } else {
                     alpha = source[column];
+
+                    if (bitmap.num_grays > 1 &&
+                        bitmap.num_grays != 256) {
+                        alpha = static_cast<Uint8>(
+                            (static_cast<unsigned int>(alpha) * 255U) /
+                            (bitmap.num_grays - 1U)
+                        );
+                    }
                 }
+
                 destination[cellX + static_cast<int>(column)] =
-                    SDL_MapRGBA(atlas->format, 255, 255, 255, alpha);
+                    SDL_MapRGBA(
+                        atlas->format,
+                        255,
+                        255,
+                        255,
+                        alpha
+                    );
             }
         }
     }
 
     SDL_UnlockSurface(atlas);
 
+    writeStatus(
+        "FONT 12: GLYPH_LOOP_COMPLETE_" +
+        std::to_string(renderedGlyphs)
+    );
+
+    if (renderedGlyphs == 0) {
+        SDL_FreeSurface(atlas);
+        writeStatus("FONT ERROR: NO_GLYPHS_RENDERED");
+        return false;
+    }
+
+    writeStatus("FONT 13: TEXTURE_CREATE_START");
+
     fontAtlasTexture = SDL_CreateTextureFromSurface(renderer, atlas);
     SDL_FreeSurface(atlas);
 
     if (!fontAtlasTexture) {
-        writeStatus(std::string("FONT TEXTURE FAILED: ") + SDL_GetError());
+        writeStatus(
+            std::string("FONT ERROR: TEXTURE_CREATE_FAILED: ") +
+            SDL_GetError()
+        );
         return false;
     }
 
-    SDL_SetTextureBlendMode(fontAtlasTexture, SDL_BLENDMODE_BLEND);
+    writeStatus("FONT 14: TEXTURE_CREATED");
+
+    if (SDL_SetTextureBlendMode(
+            fontAtlasTexture,
+            SDL_BLENDMODE_BLEND
+        ) != 0) {
+
+        const std::string error = SDL_GetError();
+        SDL_DestroyTexture(fontAtlasTexture);
+        fontAtlasTexture = nullptr;
+
+        writeStatus("FONT ERROR: TEXTURE_BLEND_FAILED: " + error);
+        return false;
+    }
+
+    writeStatus("FONT 15: INITIALIZATION_COMPLETE");
     return true;
 }
 
@@ -653,7 +815,6 @@ static void drawText(int x, int y, const std::string& value,
                      Uint8 a = 255, int scale = 2, int maxChars = 120) {
     if (!renderer || !fontAtlasTexture) return;
 
-    // The existing layout scale values map to readable, anti-aliased Inter sizes.
     float factor = 0.36f;
     if (scale == 2) factor = 0.50f;
     else if (scale == 3) factor = 0.72f;
@@ -712,7 +873,6 @@ static void drawPill(int x, int y, int w, const std::string& label,
 static void drawBackdrop(Uint32 ticks) {
     fillRect(0, 0, UI_W, UI_H, 5, 6, 8, 255);
 
-    // Soft monochrome light curtains. GPU compositing keeps these inexpensive.
     for (int i = 0; i < 28; ++i) {
         const int x = 250 + i * 39;
         const int wave = static_cast<int>((ticks / 90 + i * 13) % 34);
@@ -773,8 +933,6 @@ static void drawSidebar() {
             active ? 250 : 151, active ? 250 : 154, active ? 253 : 162,
             255, 1, 24);
     }
-
-    // Keep the lower sidebar intentionally quiet: no debug state or build IDs.
 }
 
 static void drawTopBar(const std::string& section) {
@@ -803,7 +961,6 @@ static void drawHome(Uint32 ticks) {
     drawPill(315, 324, 150, "LOCAL LIBRARY", true);
     drawPill(477, 324, 144, "USB STORAGE", false);
 
-    // Minimal animated orbit emblem. Motion stays subtle and inexpensive.
     const int orbitPhase = static_cast<int>((ticks / 32) % 80);
     int orbitX = 795;
     int orbitY = 238;
@@ -862,7 +1019,6 @@ static void drawHome(Uint32 ticks) {
     drawText(957, 513, "SAVE YOUR CONFIGURATION", 145, 148, 155, 255, 1, 34);
     drawText(957, 584, "CUSTOMIZE SETTINGS", 205, 207, 212, 255, 1, 27);
 
-    // A very fine moving highlight gives the large panel a living surface.
     const int sweepX = 280 + static_cast<int>((ticks % 7000) * 640ULL / 7000ULL);
     fillRect(sweepX, 106, 2, 2, 255, 255, 255, 55);
 }
@@ -1044,7 +1200,6 @@ static void drawInterface() {
     else if (settingsOpen) drawSettings();
     else drawHome(ticks);
 
-    // No debug footer, pad-ready banner, FPS label, or build identifiers.
     SDL_RenderPresent(renderer);
 }
 
@@ -1114,7 +1269,6 @@ static void goBack() {
     }
 }
 
-// SDL_GameController uses semantic button names and is preferred when mapped.
 static void handleControllerButton(SDL_GameControllerButton button) {
     if (settingsOpen) {
         switch (button) {
@@ -1163,19 +1317,15 @@ static void handleControllerButton(SDL_GameControllerButton button) {
     }
 }
 
-// Raw joystick fallback for controllers SDL does not have a GameController map for.
-// Standard DualShock 4 HID button order: Square, Cross, Circle, Triangle, L1, R1,
-// L2, R2, Share, Options, L3, R3, PS, Touchpad. Mapped SDL pads use the semantic
-// GameController path above instead, avoiding double-triggered button actions.
 static void handleRawJoystickButton(Uint8 button) {
     lastRawButton = static_cast<int>(button);
     lastInputMessage = "RAW BUTTON " + std::to_string(button);
     switch (button) {
-        case 1: handleControllerButton(SDL_CONTROLLER_BUTTON_A); break; // Cross
-        case 2: handleControllerButton(SDL_CONTROLLER_BUTTON_B); break; // Circle
-        case 0: handleControllerButton(SDL_CONTROLLER_BUTTON_X); break; // Square
-        case 3: handleControllerButton(SDL_CONTROLLER_BUTTON_Y); break; // Triangle
-        case 9: handleControllerButton(SDL_CONTROLLER_BUTTON_START); break; // Options
+        case 1: handleControllerButton(SDL_CONTROLLER_BUTTON_A); break;
+        case 2: handleControllerButton(SDL_CONTROLLER_BUTTON_B); break;
+        case 0: handleControllerButton(SDL_CONTROLLER_BUTTON_X); break;
+        case 3: handleControllerButton(SDL_CONTROLLER_BUTTON_Y); break;
+        case 9: handleControllerButton(SDL_CONTROLLER_BUTTON_START); break;
         default: break;
     }
 }
@@ -1275,7 +1425,6 @@ static bool openControllerDevice(int deviceIndex) {
         }
     }
 
-    // Crucial fallback: open a plain SDL_Joystick even when no mapping exists.
     rawJoystick = SDL_JoystickOpen(deviceIndex);
     if (rawJoystick) {
         usingGameController = false;
@@ -1293,8 +1442,6 @@ static bool openControllerDevice(int deviceIndex) {
 }
 
 static bool initializeSDL() {
-    // Keep a persistent breadcrumb before every operation that can fail inside
-    // the PS4 SDL/Piglet startup path. This survives an app-side early exit.
     writeStatus("BOOT 01: SDL_INIT_START");
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
@@ -1307,11 +1454,6 @@ static bool initializeSDL() {
     SDL_JoystickEventState(SDL_ENABLE);
     SDL_GameControllerEventState(SDL_ENABLE);
 
-    // The SDL-PS4 backend creates its EGL/GLES surface internally. Its own
-    // accelerated test application uses a plain 1920x1080 window with flags 0.
-    // Do not request SDL_WINDOW_OPENGL or fullscreen mode flags here: the
-    // fullscreen path calls PS4_SetDisplayMode and recreates the EGL surface
-    // before the renderer has created its GL context.
     writeStatus("BOOT 03: WINDOW_CREATE_START");
     window = SDL_CreateWindow("AETHER", 0, 0, 1920, 1080, 0);
 
@@ -1323,8 +1465,6 @@ static bool initializeSDL() {
     fullscreenActive = true;
     writeStatus("BOOT 04: WINDOW_CREATED");
 
-    // SDL-PS4 automatically selects its Piglet-backed GLES2 renderer.
-    // Renderer index 0 matches the SDL-PS4 reference test.
     renderer = SDL_CreateRenderer(
         window, 0,
         SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC
@@ -1348,14 +1488,12 @@ static bool initializeSDL() {
 
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     if (SDL_RenderSetLogicalSize(renderer, UI_W, UI_H) != 0) {
-        // Rendering can still proceed at the native 1920x1080 window size.
         SDL_Log("AETHER: logical scaling unavailable: %s", SDL_GetError());
     }
 
     writeStatus("BOOT 06: FONT_INITIALIZATION_START");
+
     if (!initializeFontAtlas()) {
-        // Keep the graphics UI alive if the optional font subsystem fails.
-        // drawText() safely skips text while the rest of the panels render.
         SDL_Log("AETHER: font initialization failed; continuing without text");
         writeStatus("BOOT 07: FONT_INITIALIZATION_FAILED_CONTINUING");
     } else {
@@ -1482,7 +1620,6 @@ int main(int argc, char** argv) {
             writeStatus("BOOT 10: FIRST_FRAME_PRESENTED");
         }
 
-        // Piglet's accelerated renderer handles presentation pacing when vsync is active.
         SDL_Delay(1);
         lastFrameTicks = SDL_GetTicks();
     }
