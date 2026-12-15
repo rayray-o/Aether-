@@ -226,7 +226,6 @@ jobs:
                   raise SystemExit("EGL verification failed: " + marker)
 
           print("PASS: Piglet EGL resolver patch.")
-
           PY
 
           echo "Applying pthread ABI overlay to SDL toolchain..."
@@ -320,7 +319,6 @@ jobs:
                   )
 
           print("PASS: SDL compiler settings patched.")
-
           PY
 
           echo "Configuring SDL..."
@@ -341,14 +339,16 @@ jobs:
 
           python3 - <<'PY'
           import json
+          import shlex
           from pathlib import Path
 
           database = Path("SDL-PS4/orbis/compile_commands.json")
+
           if not database.is_file():
               raise SystemExit("compile_commands.json missing")
 
           entries = json.loads(database.read_text())
-          overlay = str(Path("tools/ps4-abi/include").resolve())
+          overlay = Path("tools/ps4-abi/include").resolve()
 
           candidates = [
               entry for entry in entries
@@ -364,18 +364,50 @@ jobs:
               )
 
           entry = candidates[0]
-          command = entry.get("command") or " ".join(
-              entry.get("arguments", [])
-          )
+          arguments = entry.get("arguments")
 
-          if overlay not in command:
+          if not arguments:
+              arguments = shlex.split(entry["command"])
+
+          directory = Path(entry["directory"])
+          include_paths = []
+          index = 0
+
+          while index < len(arguments):
+              argument = arguments[index]
+
+              if argument == "-I" and index + 1 < len(arguments):
+                  include_paths.append(arguments[index + 1])
+                  index += 2
+                  continue
+
+              if argument.startswith("-I") and len(argument) > 2:
+                  include_paths.append(argument[2:])
+
+              index += 1
+
+          resolved_paths = set()
+
+          for include_path in include_paths:
+              candidate = Path(include_path)
+
+              if not candidate.is_absolute():
+                  candidate = directory / candidate
+
+              resolved_paths.add(candidate.resolve())
+
+          if overlay not in resolved_paths:
               raise SystemExit(
-                  "SDL mutex source is missing pthread ABI overlay:\n"
-                  + command
+                  "SDL mutex source is missing pthread ABI overlay.\n"
+                  f"Expected: {overlay}\n"
+                  f"Found: {sorted(map(str, resolved_paths))}"
               )
 
-          print("PASS: SDL mutex source uses pthread ABI overlay.")
+          if not (overlay / "bits/alltypes.h").is_file():
+              raise SystemExit("ABI overlay header is missing")
 
+          print("PASS: SDL mutex source uses the pthread ABI overlay.")
+          print(f"Resolved overlay: {overlay}")
           PY
 
           echo "Building SDL..."
