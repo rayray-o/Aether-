@@ -16,6 +16,9 @@
 
 #include <SDL.h>
 #include <SDL_gamecontroller.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <orbis/Sysmodule.h>
 #include <GoldHEN.h>
 
 // Aether UI uses a 1280x720 logical canvas. SDL scales it to the actual
@@ -59,7 +62,17 @@ struct FileEntry {
 static Settings settings;
 static SDL_Window* window = nullptr;
 static SDL_Renderer* renderer = nullptr;
-static SDL_Surface* windowSurface = nullptr;
+static SDL_Texture* fontAtlasTexture = nullptr;
+static FT_Library fontLibrary = nullptr;
+static FT_Face fontFace = nullptr;
+
+struct FontGlyph {
+    SDL_Rect source { 0, 0, 0, 0 };
+    int left = 0;
+    int top = 0;
+    int advance = 0;
+};
+static FontGlyph fontGlyphs[128];
 static SDL_GameController* gameController = nullptr;
 static SDL_Joystick* rawJoystick = nullptr;
 static SDL_JoystickID joystickInstance = -1;
@@ -476,16 +489,16 @@ static void drawRoundOutline(int x, int y, int w, int h, int radius,
 
 static void glassPanel(int x, int y, int w, int h, bool highlighted = false) {
     // Layered translucent fills create a glass-like surface without textures.
-    drawRoundFill(x + 3, y + 5, w, h, 18, 0, 0, 0, 75);
-    drawRoundFill(x, y, w, h, 18, 18, 19, 22, 205);
-    drawRoundFill(x + 2, y + 2, w - 4, h - 4, 16, 27, 28, 32, 90);
+    drawRoundFill(x + 4, y + 7, w, h, 22, 0, 0, 0, 105);
+    drawRoundFill(x, y, w, h, 22, 224, 226, 232, 22);
+    drawRoundFill(x + 2, y + 2, w - 4, h - 4, 20, 24, 25, 29, 105);
     drawRoundOutline(x, y, w, h, 18,
         highlighted ? 235 : 115,
         highlighted ? 235 : 118,
         highlighted ? 235 : 125,
-        highlighted ? 125 : 75);
+        highlighted ? 185 : 105);
     drawLine(x + 24, y + 2, x + w - 24, y + 2,
-        245, 245, 245, highlighted ? 75 : 35);
+        245, 245, 245, highlighted ? 105 : 58);
     if (highlighted) {
         fillRect(x + 18, y + 18, 3, h - 36, 245, 245, 245, 115);
     }
@@ -508,90 +521,169 @@ static void drawGlowRing(int cx, int cy, int radius, Uint8 alpha) {
     }
 }
 
-// 5x7 bitmap alphabet. Each byte is one vertical column, low seven bits top-down.
-static const uint8_t FONT_5X7[36][5] = {
-    {0x7E,0x11,0x11,0x11,0x7E}, {0x7F,0x49,0x49,0x49,0x36},
-    {0x3E,0x41,0x41,0x41,0x22}, {0x7F,0x41,0x41,0x22,0x1C},
-    {0x7F,0x49,0x49,0x49,0x41}, {0x7F,0x09,0x09,0x09,0x01},
-    {0x3E,0x41,0x49,0x49,0x7A}, {0x7F,0x08,0x08,0x08,0x7F},
-    {0x00,0x41,0x7F,0x41,0x00}, {0x20,0x40,0x41,0x3F,0x01},
-    {0x7F,0x08,0x14,0x22,0x41}, {0x7F,0x40,0x40,0x40,0x40},
-    {0x7F,0x02,0x0C,0x02,0x7F}, {0x7F,0x04,0x08,0x10,0x7F},
-    {0x3E,0x41,0x41,0x41,0x3E}, {0x7F,0x09,0x09,0x09,0x06},
-    {0x3E,0x41,0x51,0x21,0x5E}, {0x7F,0x09,0x19,0x29,0x46},
-    {0x46,0x49,0x49,0x49,0x31}, {0x01,0x01,0x7F,0x01,0x01},
-    {0x3F,0x40,0x40,0x40,0x3F}, {0x1F,0x20,0x40,0x20,0x1F},
-    {0x3F,0x40,0x38,0x40,0x3F}, {0x63,0x14,0x08,0x14,0x63},
-    {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43},
-    {0x3E,0x45,0x49,0x51,0x3E}, {0x00,0x42,0x7F,0x40,0x00},
-    {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4B,0x31},
-    {0x18,0x14,0x12,0x7F,0x10}, {0x27,0x45,0x45,0x45,0x39},
-    {0x3C,0x4A,0x49,0x49,0x30}, {0x01,0x71,0x09,0x05,0x03},
-    {0x36,0x49,0x49,0x49,0x36}, {0x06,0x49,0x49,0x29,0x1E}
-};
 
-static void getGlyph(char c, uint8_t glyph[5]) {
-    memset(glyph, 0, 5);
-    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-    if (c >= 'A' && c <= 'Z') {
-        memcpy(glyph, FONT_5X7[c - 'A'], 5);
-        return;
-    }
-    if (c >= '0' && c <= '9') {
-        memcpy(glyph, FONT_5X7[26 + c - '0'], 5);
-        return;
+// ============================================================
+// SMOOTH INTER TYPEFACE
+// ============================================================
+
+static bool initializeFontAtlas() {
+    // OpenOrbis requires the system FreeType module to be loaded explicitly.
+    const int fontModuleResult = sceSysmoduleLoadModule(ORBIS_SYSMODULE_FREETYPE_OL);
+    if (fontModuleResult < 0) {
+        writeStatus("FREETYPE SYSTEM MODULE FAILED TO LOAD");
+        return false;
     }
 
-    switch (c) {
-        case '.': glyph[3] = 0x60; glyph[4] = 0x60; break;
-        case ',': glyph[3] = 0x60; glyph[4] = 0x20; break;
-        case ':': glyph[2] = 0x36; break;
-        case ';': glyph[2] = 0x36; glyph[3] = 0x20; break;
-        case '-': glyph[1] = 0x08; glyph[2] = 0x08; glyph[3] = 0x08; break;
-        case '_': glyph[0] = 0x40; glyph[1] = 0x40; glyph[2] = 0x40; glyph[3] = 0x40; glyph[4] = 0x40; break;
-        case '/': glyph[0] = 0x60; glyph[1] = 0x18; glyph[2] = 0x06; glyph[3] = 0x01; break;
-        case '\\': glyph[1] = 0x01; glyph[2] = 0x06; glyph[3] = 0x18; glyph[4] = 0x60; break;
-        case '[': glyph[1] = 0x7F; glyph[2] = 0x41; glyph[3] = 0x41; break;
-        case ']': glyph[1] = 0x41; glyph[2] = 0x41; glyph[3] = 0x7F; break;
-        case '(': glyph[2] = 0x3E; glyph[3] = 0x41; break;
-        case ')': glyph[1] = 0x41; glyph[2] = 0x3E; break;
-        case '+': glyph[2] = 0x1C; glyph[1] = 0x08; glyph[3] = 0x08; break;
-        case '=': glyph[1] = 0x14; glyph[2] = 0x14; glyph[3] = 0x14; break;
-        case '%': glyph[0] = 0x63; glyph[1] = 0x13; glyph[2] = 0x08; glyph[3] = 0x64; glyph[4] = 0x63; break;
-        case '!': glyph[2] = 0x5F; glyph[3] = 0x5F; break;
-        case '?': glyph[0] = 0x02; glyph[1] = 0x01; glyph[2] = 0x59; glyph[3] = 0x09; glyph[4] = 0x06; break;
-        case '#': glyph[0] = 0x14; glyph[1] = 0x7F; glyph[2] = 0x14; glyph[3] = 0x7F; glyph[4] = 0x14; break;
-        case '>': glyph[0] = 0x41; glyph[1] = 0x22; glyph[2] = 0x14; glyph[3] = 0x08; break;
-        case '<': glyph[1] = 0x08; glyph[2] = 0x14; glyph[3] = 0x22; glyph[4] = 0x41; break;
-        case '|': glyph[2] = 0x7F; break;
-        case '\'': glyph[2] = 0x03; glyph[3] = 0x01; break;
-        default: break;
+    if (FT_Init_FreeType(&fontLibrary) != 0) {
+        writeStatus("FONT ENGINE INITIALIZATION FAILED");
+        return false;
+    }
+
+    if (FT_New_Face(&fontLibrary, "/app0/assets/Inter-Regular.otf", 0, &fontFace) != 0) {
+        writeStatus("AETHER FONT FILE MISSING");
+        return false;
+    }
+
+    if (FT_Set_Pixel_Sizes(fontFace, 0, 48) != 0) {
+        writeStatus("FONT SIZE INITIALIZATION FAILED");
+        return false;
+    }
+
+    constexpr int atlasWidth = 1024;
+    constexpr int atlasHeight = 384;
+    constexpr int cellWidth = 64;
+    constexpr int cellHeight = 64;
+    constexpr int columns = 16;
+
+    SDL_Surface* atlas = SDL_CreateRGBSurfaceWithFormat(
+        0, atlasWidth, atlasHeight, 32, SDL_PIXELFORMAT_RGBA32
+    );
+    if (!atlas) {
+        writeStatus(std::string("FONT ATLAS SURFACE FAILED: ") + SDL_GetError());
+        return false;
+    }
+
+    const Uint32 transparent = SDL_MapRGBA(atlas->format, 255, 255, 255, 0);
+    SDL_FillRect(atlas, nullptr, transparent);
+
+    if (SDL_LockSurface(atlas) != 0) {
+        SDL_FreeSurface(atlas);
+        writeStatus(std::string("FONT ATLAS LOCK FAILED: ") + SDL_GetError());
+        return false;
+    }
+
+    for (int character = 32; character <= 126; ++character) {
+        if (FT_Load_Char(fontFace, static_cast<FT_ULong>(character),
+                         FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0) {
+            continue;
+        }
+
+        const FT_GlyphSlot glyph = fontFace->glyph;
+        const int index = character - 32;
+        const int cellX = (index % columns) * cellWidth;
+        const int cellY = (index / columns) * cellHeight;
+
+        FontGlyph& output = fontGlyphs[character];
+        output.source = SDL_Rect {
+            cellX, cellY,
+            static_cast<int>(glyph->bitmap.width),
+            static_cast<int>(glyph->bitmap.rows)
+        };
+        output.left = glyph->bitmap_left;
+        output.top = glyph->bitmap_top;
+        output.advance = static_cast<int>(glyph->advance.x >> 6);
+
+        for (unsigned int row = 0; row < glyph->bitmap.rows; ++row) {
+            const int sourceRow = glyph->bitmap.pitch >= 0
+                ? static_cast<int>(row)
+                : static_cast<int>(glyph->bitmap.rows - 1 - row);
+            const unsigned char* source = glyph->bitmap.buffer +
+                sourceRow * std::abs(glyph->bitmap.pitch);
+
+            Uint32* destination = reinterpret_cast<Uint32*>(
+                static_cast<Uint8*>(atlas->pixels) +
+                (cellY + static_cast<int>(row)) * atlas->pitch
+            );
+
+            for (unsigned int column = 0; column < glyph->bitmap.width; ++column) {
+                Uint8 alpha = 0;
+                if (glyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+                    alpha = (source[column / 8] & (0x80 >> (column % 8))) ? 255 : 0;
+                } else if (glyph->bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
+                    alpha = source[column];
+                }
+                destination[cellX + static_cast<int>(column)] =
+                    SDL_MapRGBA(atlas->format, 255, 255, 255, alpha);
+            }
+        }
+    }
+
+    SDL_UnlockSurface(atlas);
+
+    fontAtlasTexture = SDL_CreateTextureFromSurface(renderer, atlas);
+    SDL_FreeSurface(atlas);
+
+    if (!fontAtlasTexture) {
+        writeStatus(std::string("FONT TEXTURE FAILED: ") + SDL_GetError());
+        return false;
+    }
+
+    SDL_SetTextureBlendMode(fontAtlasTexture, SDL_BLENDMODE_BLEND);
+    return true;
+}
+
+static void shutdownFontAtlas() {
+    if (fontAtlasTexture) {
+        SDL_DestroyTexture(fontAtlasTexture);
+        fontAtlasTexture = nullptr;
+    }
+    if (fontFace) {
+        FT_Done_Face(fontFace);
+        fontFace = nullptr;
+    }
+    if (fontLibrary) {
+        FT_Done_FreeType(fontLibrary);
+        fontLibrary = nullptr;
     }
 }
 
 static void drawText(int x, int y, const std::string& value,
                      Uint8 r = 225, Uint8 g = 226, Uint8 b = 230,
                      Uint8 a = 255, int scale = 2, int maxChars = 120) {
-    if (scale < 1) scale = 1;
+    if (!renderer || !fontAtlasTexture) return;
+
+    // The existing layout scale values map to readable, anti-aliased Inter sizes.
+    float factor = 0.36f;
+    if (scale == 2) factor = 0.50f;
+    else if (scale == 3) factor = 0.72f;
+    else if (scale >= 4) factor = 0.90f;
+
+    SDL_SetTextureColorMod(fontAtlasTexture, r, g, b);
+    SDL_SetTextureAlphaMod(fontAtlasTexture, a);
+
+    float penX = static_cast<float>(x);
+    const float baseline = static_cast<float>(y) + 43.0f * factor;
     const int limit = std::min(static_cast<int>(value.size()), maxChars);
-    int cursorX = x;
+
     for (int i = 0; i < limit; ++i) {
-        uint8_t glyph[5];
-        getGlyph(value[static_cast<size_t>(i)], glyph);
-        // Merge adjacent lit pixels into horizontal spans. This keeps the
-        // bitmap font crisp while reducing renderer calls substantially.
-        for (int row = 0; row < 7; ++row) {
-            int col = 0;
-            while (col < 5) {
-                while (col < 5 && (glyph[col] & (1u << row)) == 0) ++col;
-                if (col >= 5) break;
-                const int spanStart = col;
-                while (col < 5 && (glyph[col] & (1u << row)) != 0) ++col;
-                fillRect(cursorX + spanStart * scale, y + row * scale,
-                    (col - spanStart) * scale, scale, r, g, b, a);
-            }
+        const unsigned char character = static_cast<unsigned char>(value[static_cast<size_t>(i)]);
+        if (character < 32 || character > 126) {
+            penX += 12.0f * factor;
+            continue;
         }
-        cursorX += 7 * scale;
+
+        const FontGlyph& glyph = fontGlyphs[character];
+        if (glyph.source.w > 0 && glyph.source.h > 0) {
+            SDL_Rect destination {
+                static_cast<int>(penX + glyph.left * factor),
+                static_cast<int>(baseline - glyph.top * factor),
+                std::max(1, static_cast<int>(glyph.source.w * factor)),
+                std::max(1, static_cast<int>(glyph.source.h * factor))
+            };
+            SDL_RenderCopy(renderer, fontAtlasTexture, &glyph.source, &destination);
+        }
+
+        penX += std::max(1, glyph.advance) * factor;
     }
 }
 
@@ -617,20 +709,18 @@ static void drawPill(int x, int y, int w, const std::string& label,
 // ============================================================
 
 static void drawBackdrop(Uint32 ticks) {
-    fillRect(0, 0, UI_W, UI_H, 7, 8, 10, 255);
+    fillRect(0, 0, UI_W, UI_H, 5, 6, 8, 255);
 
-    // Subtle monochrome atmosphere and a low-contrast technical grid.
-    fillRect(0, 0, UI_W, 2, 235, 236, 240, 80);
-    fillRect(0, 0, 245, UI_H, 12, 13, 16, 220);
-    for (int x = 280; x < UI_W; x += 80)
-        drawLine(x, 0, x, UI_H, 150, 153, 160, 9);
-    for (int y = 40; y < UI_H; y += 80)
-        drawLine(245, y, UI_W, y, 150, 153, 160, 8);
+    // Soft monochrome light curtains. GPU compositing keeps these inexpensive.
+    for (int i = 0; i < 28; ++i) {
+        const int x = 250 + i * 39;
+        const int wave = static_cast<int>((ticks / 90 + i * 13) % 34);
+        const Uint8 alpha = static_cast<Uint8>(5 + (wave < 17 ? wave : 34 - wave));
+        fillRect(x, 0, 18, UI_H, 205, 208, 216, alpha);
+    }
 
-    const int pulse = static_cast<int>((ticks / 22) % 40);
-    drawGlowRing(1115, 112, 165 + pulse / 3, 10);
-    drawGlowRing(1115, 112, 205 + pulse / 4, 7);
-    drawLine(270, 94, 1245, 94, 235, 236, 240, 28);
+    fillRect(246, 0, 1034, 1, 255, 255, 255, 38);
+    fillRect(246, UI_H - 1, 1034, 1, 255, 255, 255, 24);
 }
 
 static void drawBrandMark(int x, int y) {
@@ -683,23 +773,12 @@ static void drawSidebar() {
             255, 1, 24);
     }
 
-    drawLine(24, 575, 220, 575, 215, 218, 224, 38);
-    drawText(28, 598, "SYSTEM", 118, 121, 128, 255, 1, 20);
-    drawPill(28, 620, 114, controllerConnected ? "PAD READY" : "NO PAD", controllerConnected);
-    drawText(28, 668, "AETH00001", 100, 103, 111, 255, 1, 20);
+    // Keep the lower sidebar intentionally quiet: no debug state or build IDs.
 }
 
 static void drawTopBar(const std::string& section) {
     drawText(280, 31, section, 239, 240, 243, 255, 2, 48);
     drawText(280, 61, "CONTROL CENTER  /  PLAYSTATION 4", 116, 119, 126, 255, 1, 54);
-    drawRoundFill(1064, 27, 178, 39, 18, 255, 255, 255, 9);
-    drawRoundOutline(1064, 27, 178, 39, 18, 200, 202, 208, 50);
-    fillRect(1080, 42, 7, 7,
-        controllerConnected ? 225 : 125,
-        controllerConnected ? 226 : 128,
-        controllerConnected ? 230 : 133, 255);
-    drawText(1098, 40, controllerConnected ? "CONTROLLER OK" : "CONTROLLER OFF",
-        170, 173, 180, 255, 1, 24);
 }
 
 static void drawFooter() {
@@ -751,17 +830,15 @@ static void drawHome(Uint32 ticks) {
     drawText(779, 222, "A", 250, 250, 252, 255, 4, 2);
 
     glassPanel(950, 105, 292, 270, false);
-    drawText(978, 133, "SYSTEM STATUS", 222, 224, 229, 255, 1, 28);
+    drawText(978, 133, "LIBRARY OVERVIEW", 222, 224, 229, 255, 1, 28);
     drawLine(977, 160, 1214, 160, 210, 213, 220, 45);
-    drawText(978, 184, "CONTROLLER", 118, 121, 128, 255, 1, 22);
-    drawText(978, 207, controllerConnected ? "CONNECTED" : "NOT DETECTED",
-        controllerConnected ? 230 : 178,
-        controllerConnected ? 232 : 180,
-        controllerConnected ? 236 : 185, 255, 2, 24);
-    drawText(978, 250, "LIBRARY", 118, 121, 128, 255, 1, 22);
-    drawText(978, 273, isDirectory(WALLPAPER_ROOT) ? "AVAILABLE" : "NOT FOUND",
-        218, 220, 225, 255, 2, 24);
-    drawText(978, 318, "PLUGIN FILE", 118, 121, 128, 255, 1, 22);
+    drawText(978, 184, "WALLPAPER FILES", 118, 121, 128, 255, 1, 22);
+    drawText(978, 207, std::to_string(entries.size()) + " ITEMS",
+        238, 239, 243, 255, 2, 24);
+    drawText(978, 250, "ACTIVE STORAGE", 118, 121, 128, 255, 1, 22);
+    drawText(978, 273, fitText(importRoot, 18),
+        218, 220, 225, 255, 1, 24);
+    drawText(978, 318, "PLUGIN STATUS", 118, 121, 128, 255, 1, 22);
     drawText(978, 341, pathExists(PRX_DEST) ? "INSTALLED" : "NOT INSTALLED",
         195, 198, 204, 255, 1, 26);
 
@@ -951,14 +1028,9 @@ static void drawSettings() {
     drawText(978, 394, "O", 238, 239, 243, 255, 2, 4);
     drawText(1004, 398, "RETURN", 132, 135, 142, 255, 1, 20);
     drawLine(977, 442, 1214, 442, 210, 213, 220, 40);
-    drawText(978, 470, "CONTROLLER", 116, 119, 126, 255, 1, 22);
-    drawText(978, 495, controllerConnected ? "CONNECTED" : "NOT DETECTED",
-        controllerConnected ? 226 : 175,
-        controllerConnected ? 228 : 178,
-        controllerConnected ? 232 : 183, 255, 1, 26);
-    drawText(978, 535, fitText(controllerName, 33), 137, 140, 147, 255, 1, 34);
-    drawText(978, 584, "INPUT: " + fitText(lastInputMessage, 19),
-        115, 118, 125, 255, 1, 34);
+    drawText(978, 480, "YOUR DISPLAY.", 235, 236, 240, 255, 2, 24);
+    drawText(978, 515, "YOUR WALLPAPER.", 150, 153, 160, 255, 1, 26);
+    drawText(978, 550, "YOUR SETTINGS.", 150, 153, 160, 255, 1, 26);
 }
 
 static void drawInterface() {
@@ -971,14 +1043,8 @@ static void drawInterface() {
     else if (settingsOpen) drawSettings();
     else drawHome(ticks);
 
-    if (settings.hud) {
-        const std::string status = fitText(statusMessage, 92);
-        drawText(280, 651, status, 128, 131, 138, 255, 1, 96);
-    }
-
-    drawFooter();
-    // Keep the SDL window-surface update route used by the working build.
-    SDL_UpdateWindowSurface(window);
+    // No debug footer, pad-ready banner, FPS label, or build identifiers.
+    SDL_RenderPresent(renderer);
 }
 
 // ============================================================
@@ -1202,7 +1268,7 @@ static bool openControllerDevice(int deviceIndex) {
             controllerConnected = true;
             const char* mappedName = SDL_GameControllerName(gameController);
             if (mappedName) controllerName = mappedName;
-            lastInputMessage = "MAPPED PAD READY";
+            lastInputMessage = "BUTTON INPUT";
             setStatus("CONTROLLER CONNECTED: " + controllerName);
             return true;
         }
@@ -1226,6 +1292,9 @@ static bool openControllerDevice(int deviceIndex) {
 }
 
 static bool initializeSDL() {
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
+    SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
+
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
         writeStatus(std::string("SDL INIT FAILED: ") + SDL_GetError());
         return false;
@@ -1237,7 +1306,7 @@ static bool initializeSDL() {
     // Prefer desktop fullscreen so the game display's native resolution is used.
     window = SDL_CreateWindow("AETHER",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        UI_W, UI_H, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        UI_W, UI_H, SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN_DESKTOP);
 
     if (window) {
         fullscreenActive = true;
@@ -1245,7 +1314,7 @@ static bool initializeSDL() {
         SDL_ClearError();
         window = SDL_CreateWindow("AETHER",
             SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-            UI_W, UI_H, SDL_WINDOW_FULLSCREEN);
+            UI_W, UI_H, SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN);
         if (window) fullscreenActive = true;
     }
 
@@ -1253,7 +1322,7 @@ static bool initializeSDL() {
         SDL_ClearError();
         window = SDL_CreateWindow("AETHER",
             SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-            UI_W, UI_H, 0);
+            UI_W, UI_H, SDL_WINDOW_OPENGL);
         fullscreenActive = false;
     }
 
@@ -1262,15 +1331,18 @@ static bool initializeSDL() {
         return false;
     }
 
-    windowSurface = SDL_GetWindowSurface(window);
-    if (!windowSurface) {
-        writeStatus(std::string("SDL WINDOW SURFACE FAILED: ") + SDL_GetError());
-        return false;
-    }
-
-    renderer = SDL_CreateSoftwareRenderer(windowSurface);
+    // SDL-PS4 supplies the Piglet-backed GLES2 renderer. Do not silently fall
+    // back to the stock software renderer: that is the source of the 1 FPS UI.
+    renderer = SDL_CreateRenderer(
+        window, -1,
+        SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC
+    );
     if (!renderer) {
-        writeStatus(std::string("SDL SOFTWARE RENDERER FAILED: ") + SDL_GetError());
+        SDL_ClearError();
+        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+    }
+    if (!renderer) {
+        writeStatus(std::string("GPU RENDERER FAILED: ") + SDL_GetError());
         return false;
     }
 
@@ -1278,6 +1350,10 @@ static bool initializeSDL() {
     if (SDL_RenderSetLogicalSize(renderer, UI_W, UI_H) != 0) {
         // Rendering still works at the window size if logical scaling is unavailable.
         writeStatus(std::string("LOGICAL SCALE UNAVAILABLE: ") + SDL_GetError());
+    }
+
+    if (!initializeFontAtlas()) {
+        return false;
     }
 
     connectedJoystickCount = SDL_NumJoysticks();
@@ -1304,6 +1380,7 @@ int main(int argc, char** argv) {
 
     if (!initializeSDL()) {
         closeController();
+        shutdownFontAtlas();
         if (renderer) SDL_DestroyRenderer(renderer);
         if (window) SDL_DestroyWindow(window);
         SDL_Quit();
@@ -1388,15 +1465,15 @@ int main(int argc, char** argv) {
 
         drawInterface();
 
-        const Uint32 now = SDL_GetTicks();
-        const Uint32 frameElapsed = now - lastFrameTicks;
-        if (frameElapsed < 16) SDL_Delay(16 - frameElapsed);
+        // Piglet's accelerated renderer handles presentation pacing when vsync is active.
+        SDL_Delay(1);
         lastFrameTicks = SDL_GetTicks();
     }
 
     saveSettings();
     writeStatus("AETHER EXITED");
     closeController();
+    shutdownFontAtlas();
     if (renderer) SDL_DestroyRenderer(renderer);
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();
