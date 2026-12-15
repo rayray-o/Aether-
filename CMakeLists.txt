@@ -1,3 +1,4 @@
+
 cmake_minimum_required(VERSION 3.20)
 
 project(Aether LANGUAGES C CXX)
@@ -87,6 +88,11 @@ add_custom_command(
         --eh-frame-hdr
         -o "${APP_ELF}"
         "-L${ORBIS_LIB_DIR}"
+
+        # IMPORTANT:
+        # Object files must precede static libraries.
+        $<TARGET_OBJECTS:aether_app_objects>
+
         -lc
         -lkernel
         -lc++
@@ -97,8 +103,8 @@ add_custom_command(
         -lScePad
         -lSceSysmodule
         -lSDL2
+
         "${OO}/lib/crt1.o"
-        $<TARGET_OBJECTS:aether_app_objects>
     DEPENDS aether_app_objects
     COMMAND_EXPAND_LISTS
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
