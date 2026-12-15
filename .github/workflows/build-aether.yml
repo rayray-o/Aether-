@@ -9,6 +9,7 @@ on:
       - 'app/**'
       - 'plugin/**'
       - 'assets/**'
+      - 'tools/**'
       - 'CMakeLists.txt'
       - '.github/**'
 
@@ -81,6 +82,50 @@ jobs:
             echo "FIOS_MODULE=$FIOS_MODULE" >> "$GITHUB_ENV"
           fi
 
+      - name: Verify PS4 pthread ABI overlay
+        run: |
+          set -euo pipefail
+
+          ABI="$GITHUB_WORKSPACE/tools/ps4-abi/include"
+          OO="$OO_PS4_TOOLCHAIN"
+
+          test -s "$ABI/bits/alltypes.h"
+          test -s tools/ps4-abi/pthread_abi_probe.c
+          test -s tools/ps4-abi/pthread_abi_probe.cpp
+
+          echo "Checking C pthread declarations..."
+
+          clang \
+            --target=x86_64-pc-freebsd12-elf \
+            -D__PS4__ \
+            -D__OPENORBIS__ \
+            -D__ORBIS__ \
+            -isysroot "$OO" \
+            -I"$ABI" \
+            -I"$OO/usr/include" \
+            -isystem "$OO/include" \
+            -std=c11 \
+            -fsyntax-only \
+            tools/ps4-abi/pthread_abi_probe.c
+
+          echo "Checking C++ pthread declarations..."
+
+          clang++ \
+            --target=x86_64-pc-freebsd12-elf \
+            -D__PS4__ \
+            -D__OPENORBIS__ \
+            -D__ORBIS__ \
+            -isysroot "$OO" \
+            -I"$OO/include/c++/v1" \
+            -I"$ABI" \
+            -I"$OO/usr/include" \
+            -isystem "$OO/include" \
+            -std=c++20 \
+            -fsyntax-only \
+            tools/ps4-abi/pthread_abi_probe.cpp
+
+          echo "PASS: PS4 pthread ABI sizes match the measured layout."
+
       - name: Build accelerated SDL-PS4 (Piglet GLES2)
         run: |
           set -euo pipefail
@@ -95,7 +140,13 @@ jobs:
           git clone --depth 1 --branch ps4 \
             https://github.com/bucanero/SDL-PS4.git SDL-PS4
 
+          git -C SDL-PS4 checkout --detach \
+            c3b571b78a7d97d70c621d149b464ad80310788a
+
           test -s SDL-PS4/cmake/openorbis.cmake
+
+          echo "Pinned SDL-PS4 revision:"
+          git -C SDL-PS4 rev-parse HEAD
 
           echo "Applying PS4 Piglet EGL resolver correction..."
 
@@ -198,11 +249,69 @@ jobs:
           print("PS4 Piglet EGL resolver patch applied and verified.")
           PY
 
-          echo "Configuring SDL-PS4 with explicit archive tools..."
+          echo "Adding PS4 pthread ABI overlay to SDL's compiler toolchain..."
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("SDL-PS4/cmake/openorbis.cmake")
+          source = path.read_text()
+
+          old_block = '''set(PS4_COMMON_INCLUDES "-isysroot ${OPENORBIS} -isystem ${OPENORBIS}/include -I${OPENORBIS}/usr/include")
+          set(PS4_COMMON_FLAGS "--target=x86_64-pc-freebsd12-elf -D__PS4__ -D__OPENORBIS__ -D__ORBIS__ -fPIC -funwind-tables ${PS4_COMMON_INCLUDES}")
+
+          set(CMAKE_C_FLAGS_INIT "${PS4_COMMON_FLAGS}")
+          set(CMAKE_CXX_FLAGS_INIT "${PS4_COMMON_FLAGS} -I${OPENORBIS}/include/c++/v1")
+          set(CMAKE_ASM_FLAGS_INIT "${PS4_COMMON_FLAGS}")'''
+
+          new_block = '''set(PS4_COMMON_INCLUDES "-isysroot ${OPENORBIS} -isystem ${OPENORBIS}/include")
+          set(PS4_COMMON_FLAGS "--target=x86_64-pc-freebsd12-elf -D__PS4__ -D__OPENORBIS__ -D__ORBIS__ -fPIC -funwind-tables ${PS4_COMMON_INCLUDES}")
+
+          # Aether's PS4 pthread ABI overlay.
+          # C++ libc++ headers must precede the overlay; the overlay must
+          # precede the stock OpenOrbis system headers.
+          set(AETHER_PS4_ABI_INCLUDE "${CMAKE_CURRENT_LIST_DIR}/../../tools/ps4-abi/include")
+          if(NOT EXISTS "${AETHER_PS4_ABI_INCLUDE}/bits/alltypes.h")
+              message(FATAL_ERROR "Aether PS4 pthread ABI overlay was not found: ${AETHER_PS4_ABI_INCLUDE}")
+          endif()
+
+          set(CMAKE_C_FLAGS_INIT "${PS4_COMMON_FLAGS} -I${AETHER_PS4_ABI_INCLUDE} -I${OPENORBIS}/usr/include")
+          set(CMAKE_CXX_FLAGS_INIT "${PS4_COMMON_FLAGS} -I${OPENORBIS}/include/c++/v1 -I${AETHER_PS4_ABI_INCLUDE} -I${OPENORBIS}/usr/include")
+          set(CMAKE_ASM_FLAGS_INIT "${PS4_COMMON_FLAGS} -I${OPENORBIS}/usr/include")'''
+
+          if old_block in source:
+              source = source.replace(old_block, new_block, 1)
+          elif new_block not in source:
+              raise SystemExit(
+                  "Could not find the expected OpenOrbis compiler flag block. "
+                  "Refusing to build SDL without the ABI overlay."
+              )
+
+          path.write_text(source)
+
+          checked = path.read_text()
+
+          required = [
+              "AETHER_PS4_ABI_INCLUDE",
+              "-I${AETHER_PS4_ABI_INCLUDE}",
+              "-I${OPENORBIS}/include/c++/v1 -I${AETHER_PS4_ABI_INCLUDE}",
+          ]
+
+          for marker in required:
+              if marker not in checked:
+                  raise SystemExit(
+                      "SDL toolchain overlay verification failed: " + marker
+                  )
+
+          print("SDL OpenOrbis toolchain now places the ABI overlay correctly.")
+          PY
+
+          echo "Configuring SDL-PS4..."
 
           cmake -S SDL-PS4 -B SDL-PS4/orbis \
             --toolchain "$GITHUB_WORKSPACE/SDL-PS4/cmake/openorbis.cmake" \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_AR=/usr/bin/ar \
             -DCMAKE_RANLIB=/usr/bin/ranlib \
             -DCMAKE_C_COMPILER_AR=/usr/bin/ar \
@@ -210,6 +319,45 @@ jobs:
             -DCMAKE_C_COMPILER_RANLIB=/usr/bin/ranlib \
             -DCMAKE_CXX_COMPILER_RANLIB=/usr/bin/ranlib \
             -DHAVE_GCC_WERROR_DECLARATION_AFTER_STATEMENT=FALSE
+
+          echo "Verifying SDL pthread source receives the overlay..."
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          database = Path("SDL-PS4/orbis/compile_commands.json")
+          if not database.is_file():
+              raise SystemExit("compile_commands.json was not generated")
+
+          entries = json.loads(database.read_text())
+          overlay = str(Path("tools/ps4-abi/include").resolve())
+
+          candidates = [
+              entry for entry in entries
+              if entry["file"].endswith("src/thread/pthread/SDL_sysmutex.c")
+          ]
+
+          if len(candidates) != 1:
+              raise SystemExit(
+                  "Expected exactly one SDL_sysmutex.c compile entry; "
+                  f"found {len(candidates)}"
+              )
+
+          entry = candidates[0]
+          command = entry.get("command")
+          if not command:
+              command = " ".join(entry.get("arguments", []))
+
+          if overlay not in command:
+              raise SystemExit(
+                  "FATAL: SDL_sysmutex.c is not compiling with the "
+                  "corrected PS4 pthread ABI overlay.\n" + command
+              )
+
+          print("PASS: SDL_sysmutex.c uses the corrected pthread ABI overlay.")
+          print(command)
+          PY
 
           echo "Verifying CMake archive configuration..."
 
@@ -236,7 +384,7 @@ jobs:
           cp SDL-PS4/orbis/libSDL2.a \
             "$OO_PS4_TOOLCHAIN/lib/libSDL2.a"
 
-          echo "SDL-PS4 accelerated library built successfully."
+          echo "SDL-PS4 accelerated library built with the corrected ABI."
 
       - name: Download GoldHEN Plugin SDK
         uses: actions/checkout@v4
@@ -256,6 +404,7 @@ jobs:
 
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DOO_PS4_TOOLCHAIN="$OO_PS4_TOOLCHAIN" \
@@ -264,6 +413,11 @@ jobs:
       - name: Compile Aether PRX and application
         run: |
           set -euo pipefail
+
+          echo "Checking that Aether includes both ABI probe objects..."
+
+          grep -F "pthread_abi_probe.c" build/compile_commands.json
+          grep -F "pthread_abi_probe.cpp" build/compile_commands.json
 
           cmake --build build --verbose
 
@@ -447,4 +601,5 @@ jobs:
             build/aether_app/x64/Debug/AetherApp.elf
             build/AetherApp.oelf
             package/package.gp4
+            SDL-PS4/orbis/compile_commands.json
           if-no-files-found: ignore
