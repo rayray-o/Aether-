@@ -17,6 +17,18 @@ endif()
 set(OO "${OO_PS4_TOOLCHAIN}")
 set(GH "${GOLDHEN_SDK_DIR}")
 
+set(AETHER_PS4_ABI_INCLUDE
+    "${CMAKE_SOURCE_DIR}/tools/ps4-abi/include"
+)
+
+set(AETHER_PS4_ABI_C_PROBE
+    "${CMAKE_SOURCE_DIR}/tools/ps4-abi/pthread_abi_probe.c"
+)
+
+set(AETHER_PS4_ABI_CPP_PROBE
+    "${CMAKE_SOURCE_DIR}/tools/ps4-abi/pthread_abi_probe.cpp"
+)
+
 find_program(LLD_EXECUTABLE NAMES ld.lld REQUIRED)
 find_program(READELF_EXECUTABLE NAMES readelf REQUIRED)
 
@@ -40,6 +52,9 @@ foreach(required
     "${GH}/crt/crtprx.c"
     "${CREATE_FSELF}"
     "${CMAKE_SOURCE_DIR}/app/freetype_compat.h"
+    "${AETHER_PS4_ABI_INCLUDE}/bits/alltypes.h"
+    "${AETHER_PS4_ABI_C_PROBE}"
+    "${AETHER_PS4_ABI_CPP_PROBE}"
 )
     if(NOT EXISTS "${required}")
         message(FATAL_ERROR "Required build file missing: ${required}")
@@ -54,10 +69,15 @@ set(ORBIS_FLAGS
     -isysroot "${OO}"
 )
 
+# IMPORTANT:
+# libc++ headers must come before the pthread ABI overlay.
+# The overlay must come before the stock OpenOrbis system headers.
 set(ORBIS_INCLUDE
+    "${OO}/include/c++/v1"
+    "${AETHER_PS4_ABI_INCLUDE}"
     "${OO}/include"
     "${OO}/include/SDL2"
-    "${OO}/include/c++/v1"
+    "${OO}/usr/include"
     "${GH}/include"
 )
 
@@ -65,6 +85,8 @@ set(ORBIS_LIB_DIR "${OO}/lib")
 
 add_library(aether_app_objects OBJECT
     app/main.cpp
+    "${AETHER_PS4_ABI_C_PROBE}"
+    "${AETHER_PS4_ABI_CPP_PROBE}"
     "${GH}/source/GoldHEN.c"
     "${GH}/source/Syscall.c"
 )
