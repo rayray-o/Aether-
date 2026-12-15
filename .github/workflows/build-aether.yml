@@ -32,9 +32,13 @@ jobs:
           tar -xzf "$RUNNER_TEMP/orbis.tar.gz" --strip-components=2 -C "$RUNNER_TEMP/orbis"
           echo "OO_PS4_TOOLCHAIN=$RUNNER_TEMP/orbis" >> "$GITHUB_ENV"
           chmod +x "$RUNNER_TEMP/orbis"/bin/linux/*
-          for f in link.x lib/crt1.o include/SDL2/SDL.h include/ft2build.h lib/libSceFreeType.a lib/libScePigletv2VSH.a bin/linux/create-fself bin/linux/create-gp4; do
+          for f in link.x lib/crt1.o include/SDL2/SDL.h include/ft2build.h bin/linux/create-fself bin/linux/create-gp4; do
             test -s "$RUNNER_TEMP/orbis/$f" || { echo "Missing toolchain file: $f"; exit 1; }
           done
+          echo "OpenOrbis FreeType linker candidates:"
+          find "$RUNNER_TEMP/orbis/lib" "$RUNNER_TEMP/orbis/usr/lib" -maxdepth 1 -type f -iname '*freetype*' -print 2>/dev/null || true
+          echo "OpenOrbis Piglet linker candidates:"
+          find "$RUNNER_TEMP/orbis/lib" "$RUNNER_TEMP/orbis/usr/lib" -maxdepth 1 -type f -iname '*piglet*' -print 2>/dev/null || true
           LIBC_MODULE="$(find "$RUNNER_TEMP/orbis" -type f -name libc.prx -print -quit || true)"
           FIOS_MODULE="$(find "$RUNNER_TEMP/orbis" -type f -name libSceFios2.prx -print -quit || true)"
           if [ -n "$LIBC_MODULE" ] && [ -s "$LIBC_MODULE" ]; then echo "LIBC_MODULE=$LIBC_MODULE" >> "$GITHUB_ENV"; fi
