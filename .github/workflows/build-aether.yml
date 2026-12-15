@@ -1,4 +1,3 @@
-
 name: Build Aether PS4
 
 on:
@@ -140,6 +139,72 @@ jobs:
           echo "SDL revision:"
           git -C SDL-PS4 rev-parse HEAD
 
+          echo "Applying OpenOrbis Piglet configuration..."
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("SDL-PS4/src/video/ps4/SDL_ps4piglet.c")
+          source = path.read_text()
+
+          old = """    SDL_memset(&ps4_pgl_config, 0, sizeof(ps4_pgl_config));
+    ps4_pgl_config.size = sizeof(ps4_pgl_config);
+    ps4_pgl_config.flags = 0;
+    ps4_pgl_config.systemSharedMemorySize = 256 * 1024 * 1024;
+    ps4_pgl_config.videoSharedMemorySize = 256 * 1024 * 1024;
+    ps4_pgl_config.drawCommandBufferSize = 1 * 1024 * 1024;
+    ps4_pgl_config.lcueResourceBufferSize = 1 * 1024 * 1024;
+    ps4_pgl_config.dbgPosCmd_0x40 = 1920;
+    ps4_pgl_config.dbgPosCmd_0x44 = 1080;
+    ps4_pgl_config.unk_0x5C = 2;
+"""
+
+          new = """    SDL_memset(&ps4_pgl_config, 0, sizeof(ps4_pgl_config));
+    ps4_pgl_config.size = sizeof(ps4_pgl_config);
+    ps4_pgl_config.flags =
+        ORBIS_PGL_FLAGS_USE_COMPOSITE_EXT |
+        ORBIS_PGL_FLAGS_USE_FLEXIBLE_MEMORY |
+        0x60;
+    ps4_pgl_config.processOrder = 1;
+    ps4_pgl_config.systemSharedMemorySize = 250ULL * 1024 * 1024;
+    ps4_pgl_config.videoSharedMemorySize = 512ULL * 1024 * 1024;
+    ps4_pgl_config.maxMappedFlexibleMemory = 170ULL * 1024 * 1024;
+    ps4_pgl_config.drawCommandBufferSize = 1 * 1024 * 1024;
+    ps4_pgl_config.lcueResourceBufferSize = 1 * 1024 * 1024;
+    ps4_pgl_config.dbgPosCmd_0x40 = 1920;
+    ps4_pgl_config.dbgPosCmd_0x44 = 1080;
+    ps4_pgl_config.dbgPosCmd_0x48 = 0;
+    ps4_pgl_config.dbgPosCmd_0x4C = 0;
+    ps4_pgl_config.unk_0x5C = 2;
+"""
+
+          if new in source:
+              print("PASS: OpenOrbis Piglet configuration already applied.")
+          elif old in source:
+              path.write_text(source.replace(old, new, 1))
+              print("PASS: Applied OpenOrbis Piglet configuration.")
+          else:
+              raise SystemExit(
+                  "Piglet configuration block did not match the pinned SDL source; refusing an unsafe patch."
+              )
+
+          checked = path.read_text()
+          required = (
+              "ORBIS_PGL_FLAGS_USE_COMPOSITE_EXT",
+              "ORBIS_PGL_FLAGS_USE_FLEXIBLE_MEMORY",
+              "ps4_pgl_config.processOrder = 1;",
+              "ps4_pgl_config.systemSharedMemorySize = 250ULL * 1024 * 1024;",
+              "ps4_pgl_config.videoSharedMemorySize = 512ULL * 1024 * 1024;",
+              "ps4_pgl_config.maxMappedFlexibleMemory = 170ULL * 1024 * 1024;",
+          )
+
+          for marker in required:
+              if marker not in checked:
+                  raise SystemExit(
+                      "Piglet configuration verification failed: " + marker
+                  )
+          PY
+
           echo "Applying Piglet EGL resolver correction..."
 
           python3 - <<'PY'
@@ -204,6 +269,7 @@ jobs:
               "#if !defined(SDL_VIDEO_STATIC_ANGLE) "
               "&& !defined(SDL_VIDEO_DRIVER_VITA)\n"
           )
+
           new_guard = (
               "#if !defined(SDL_VIDEO_STATIC_ANGLE) "
               "&& !defined(SDL_VIDEO_DRIVER_VITA) "
@@ -223,7 +289,9 @@ jobs:
               "&& !defined(SDL_VIDEO_DRIVER_PS4)"
           ):
               if marker not in source:
-                  raise SystemExit("EGL verification failed: " + marker)
+                  raise SystemExit(
+                      "EGL verification failed: " + marker
+                  )
 
           print("PASS: Piglet EGL resolver patch.")
           PY
