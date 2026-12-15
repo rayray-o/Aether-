@@ -18,6 +18,7 @@ set(OO "${OO_PS4_TOOLCHAIN}")
 set(GH "${GOLDHEN_SDK_DIR}")
 
 find_program(LLD_EXECUTABLE NAMES ld.lld REQUIRED)
+find_program(READELF_EXECUTABLE NAMES readelf REQUIRED)
 
 set(CREATE_FSELF "${OO}/bin/linux/create-fself")
 
@@ -27,6 +28,7 @@ foreach(required
     "${OO}/include/SDL2/SDL.h"
     "${OO}/lib/libSDL2.a"
     "${OO}/include/ft2build.h"
+    "${OO}/lib/libSceFreeType.so"
     "${GH}/include/GoldHEN.h"
     "${GH}/source/GoldHEN.c"
     "${GH}/source/Syscall.c"
@@ -55,18 +57,6 @@ set(ORBIS_INCLUDE
 )
 
 set(ORBIS_LIB_DIR "${OO}/lib")
-
-find_library(SCE_FREETYPE_LIBRARY
-    NAMES SceFreeType
-    PATHS "${OO}/lib" "${OO}/usr/lib"
-    NO_DEFAULT_PATH
-)
-
-if(NOT SCE_FREETYPE_LIBRARY)
-    message(FATAL_ERROR "OpenOrbis FreeType library not found")
-endif()
-
-message(STATUS "FreeType library: ${SCE_FREETYPE_LIBRARY}")
 
 add_library(aether_app_objects OBJECT
     app/main.cpp
@@ -113,20 +103,16 @@ add_custom_command(
         -lSceAudioOut
         -lScePad
         -lSceSysmodule
-
-        "${SCE_FREETYPE_LIBRARY}"
+        -lSceFreeType
         -lSDL2
-
-        # SDL-PS4 static library dependencies.
         -lSceSystemService
         -lSceSysUtil
-        -lSceSysmodule
-        -lSceUserService
-        -lSceAudioOut
-        -lScePad
         -lScePigletv2VSH
 
         "${OO}/lib/crt1.o"
+
+    COMMAND bash -c
+        "set -eu; '${READELF_EXECUTABLE}' -d '${APP_ELF}' > '${CMAKE_BINARY_DIR}/aether_dynamic.txt'; if grep -E 'NEEDED.*\\[/' '${CMAKE_BINARY_DIR}/aether_dynamic.txt'; then echo 'FATAL: absolute shared-library dependency found'; exit 1; fi; echo 'PASS: no absolute shared-library dependencies'"
 
     DEPENDS aether_app_objects
 
