@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <ft2build.h>
@@ -29,6 +28,11 @@ FT_Error FT_Load_Glyph(
     FT_Face face,
     FT_UInt glyph_index,
     FT_Int32 load_flags
+);
+
+FT_Error FT_Render_Glyph(
+    FT_GlyphSlot slot,
+    FT_Render_Mode render_mode
 );
 
 #ifdef __cplusplus
