@@ -34,3 +34,12 @@ FT_Error FT_Load_Glyph(
 #ifdef __cplusplus
 }
 #endif
+
+#ifndef FT_Load_Char
+#define FT_Load_Char(face, charcode, load_flags) \
+    FT_Load_Glyph( \
+        (face), \
+        FT_Get_Char_Index((face), (charcode)), \
+        (load_flags) \
+    )
+#endif
