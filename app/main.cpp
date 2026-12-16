@@ -627,23 +627,53 @@ static bool initializeFontAtlas() {
     int renderedGlyphs = 0;
 
     for (int character = 32; character <= 126; ++character) {
-        const std::string glyphTag =
-            "FONT GLYPH " + std::to_string(character) + ": ";
-
+        const std::string glyphTag = "FONT GLYPH " + std::to_string(character) + ": ";
         writeStatus(glyphTag + "LOAD_START");
 
-        const FT_Error loadResult = FT_Load_Char(
+        writeStatus(glyphTag + "CHAR_INDEX_START");
+        const FT_UInt glyphIndex = FT_Get_Char_Index(
             fontFace,
-            static_cast<FT_ULong>(character),
-            FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL
+            static_cast<FT_ULong>(character)
+        );
+        writeStatus(
+            glyphTag + "CHAR_INDEX_OK_" + std::to_string(glyphIndex)
+        );
+
+        writeStatus(glyphTag + "LOAD_GLYPH_START");
+        const FT_Error loadResult = FT_Load_Glyph(
+            fontFace,
+            glyphIndex,
+            FT_LOAD_DEFAULT | FT_LOAD_TARGET_NORMAL
         );
 
         if (loadResult != 0) {
-            writeStatus(glyphTag + "LOAD_FAILED_" + std::to_string(loadResult));
+            writeStatus(
+                glyphTag + "LOAD_GLYPH_FAILED_" +
+                std::to_string(loadResult)
+            );
+            continue;
+        }
+        writeStatus(glyphTag + "LOAD_GLYPH_OK");
+
+        if (!fontFace->glyph) {
+            writeStatus(glyphTag + "ERROR_NULL_GLYPH_SLOT");
             continue;
         }
 
-        writeStatus(glyphTag + "LOAD_OK");
+        writeStatus(glyphTag + "RENDER_START");
+        const FT_Error renderResult = FT_Render_Glyph(
+            fontFace->glyph,
+            FT_RENDER_MODE_NORMAL
+        );
+
+        if (renderResult != 0) {
+            writeStatus(
+                glyphTag + "RENDER_FAILED_" +
+                std::to_string(renderResult)
+            );
+            continue;
+        }
+        writeStatus(glyphTag + "RENDER_OK");
 
         const FT_GlyphSlot glyph = fontFace->glyph;
         if (!glyph) {
@@ -654,28 +684,23 @@ static bool initializeFontAtlas() {
         const int index = character - 32;
         const int cellX = (index % columns) * cellWidth;
         const int cellY = (index / columns) * cellHeight;
-
         FontGlyph& output = fontGlyphs[character];
 
+        const FT_Bitmap& bitmap = glyph->bitmap;
         output.source = SDL_Rect {
-            cellX,
-            cellY,
-            static_cast<int>(glyph->bitmap.width),
-            static_cast<int>(glyph->bitmap.rows)
+            cellX, cellY,
+            static_cast<int>(bitmap.width),
+            static_cast<int>(bitmap.rows)
         };
-
         output.left = glyph->bitmap_left;
         output.top = glyph->bitmap_top;
         output.advance = static_cast<int>(glyph->advance.x >> 6);
 
-        const FT_Bitmap& bitmap = glyph->bitmap;
-
         writeStatus(
-            glyphTag + "BITMAP_" +
-            std::to_string(bitmap.width) + "x" +
-            std::to_string(bitmap.rows) +
-            "_MODE_" + std::to_string(bitmap.pixel_mode) +
-            "_PITCH_" + std::to_string(bitmap.pitch)
+            glyphTag + "BITMAP_" + std::to_string(bitmap.width) + "x" +
+            std::to_string(bitmap.rows) + "_MODE_" +
+            std::to_string(bitmap.pixel_mode) + "_PITCH_" +
+            std::to_string(bitmap.pitch)
         );
 
         if (bitmap.width == 0 || bitmap.rows == 0) {
@@ -684,24 +709,17 @@ static bool initializeFontAtlas() {
             continue;
         }
 
-        if (!bitmap.buffer) {
-            output.source.w = 0;
-            output.source.h = 0;
-            writeStatus(glyphTag + "ERROR_NULL_BITMAP_BUFFER");
-            continue;
-        }
-
-        if (bitmap.width > static_cast<unsigned int>(cellWidth) ||
+        if (!bitmap.buffer ||
+            bitmap.width > static_cast<unsigned int>(cellWidth) ||
             bitmap.rows > static_cast<unsigned int>(cellHeight)) {
             output.source.w = 0;
             output.source.h = 0;
-            writeStatus(glyphTag + "ERROR_BITMAP_EXCEEDS_CELL");
+            writeStatus(glyphTag + "ERROR_INVALID_BITMAP_BUFFER_OR_SIZE");
             continue;
         }
 
         const int pitch = static_cast<int>(bitmap.pitch);
-        const int absolutePitch = pitch < 0 ? -pitch : pitch;
-
+        const int absolutePitch = std::abs(pitch);
         unsigned int minimumRowBytes = 0;
 
         if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
@@ -711,10 +729,7 @@ static bool initializeFontAtlas() {
         } else {
             output.source.w = 0;
             output.source.h = 0;
-            writeStatus(
-                glyphTag + "ERROR_UNSUPPORTED_PIXEL_MODE_" +
-                std::to_string(bitmap.pixel_mode)
-            );
+            writeStatus(glyphTag + "ERROR_UNSUPPORTED_PIXEL_MODE");
             continue;
         }
 
@@ -722,18 +737,19 @@ static bool initializeFontAtlas() {
             static_cast<unsigned int>(absolutePitch) < minimumRowBytes) {
             output.source.w = 0;
             output.source.h = 0;
-            writeStatus(glyphTag + "ERROR_INVALID_BITMAP_PITCH");
+            writeStatus(glyphTag + "ERROR_INVALID_PITCH");
             continue;
         }
 
         writeStatus(glyphTag + "COPY_START");
+        bool copyCompleted = true;
 
         for (unsigned int row = 0; row < bitmap.rows; ++row) {
             const unsigned int sourceRow = pitch >= 0
                 ? row
                 : bitmap.rows - 1U - row;
 
-            const unsigned char* sourcePixels = bitmap.buffer +
+            const unsigned char* source = bitmap.buffer +
                 static_cast<size_t>(sourceRow) *
                 static_cast<size_t>(absolutePitch);
 
@@ -746,13 +762,10 @@ static bool initializeFontAtlas() {
                 Uint8 alpha = 0;
 
                 if (bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
-                    alpha = (
-                        sourcePixels[column / 8U] &
-                        (0x80U >> (column % 8U))
-                    ) ? 255 : 0;
+                    alpha = (source[column / 8U] &
+                        (0x80U >> (column % 8U))) ? 255 : 0;
                 } else {
-                    alpha = sourcePixels[column];
-
+                    alpha = source[column];
                     if (bitmap.num_grays > 1 && bitmap.num_grays != 256) {
                         alpha = static_cast<Uint8>(
                             (static_cast<unsigned int>(alpha) * 255U) /
@@ -764,6 +777,17 @@ static bool initializeFontAtlas() {
                 destination[cellX + static_cast<int>(column)] =
                     SDL_MapRGBA(atlas->format, 255, 255, 255, alpha);
             }
+
+            if (row == 0 || row + 1 == bitmap.rows) {
+                writeStatus(glyphTag + "ROW_" + std::to_string(row) + "_OK");
+            }
+        }
+
+        if (!copyCompleted) {
+            output.source.w = 0;
+            output.source.h = 0;
+            writeStatus(glyphTag + "ERROR_COPY_INCOMPLETE");
+            continue;
         }
 
         ++renderedGlyphs;
